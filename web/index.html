@@ -10,6 +10,22 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="manifest" href="manifest.webmanifest">
+  <script>
+    // Single-app mode: ?app=calendar opens only that part of Orto, with its own title and installable manifest.
+    // The Viso sign-in returns to the bare app URL, so the app is kept in page storage across that round trip.
+    (() => {
+      const apps = { notes: 'Notes', calendar: 'Calendar', tasks: 'Tasks', contacts: 'Contacts', files: 'Files', secrets: 'Secrets' };
+      const q = new URLSearchParams(location.search);
+      let app = q.get('app');
+      if (!app && q.get('viso')) try { app = localStorage.getItem('orto_pending_app'); } catch (_) {}
+      if (q.get('viso')) try { localStorage.removeItem('orto_pending_app'); } catch (_) {}
+      if (!Object.hasOwn(apps, app)) return;
+      window.ORTO_APP = app;
+      document.documentElement.dataset.app = app;
+      document.title = 'Orto ' + apps[app];
+      document.querySelector('link[rel=manifest]').href = 'manifest-' + app + '.webmanifest';
+    })();
+  </script>
   <meta name="theme-color" content="#1e3a2b">
   <meta name="color-scheme" content="light dark">
 
@@ -351,6 +367,9 @@
     .nav-section-title .section-action:hover {
       color: #ffffff;
     }
+
+    html[data-app] .sidebar-nav > :not(.app-keep) { display: none !important; }
+    html[data-app]:not([data-app=notes]) .mac-dot-zoom { visibility: hidden; } /* New Note would leave the single app */
 
     .nav-item {
       display: flex;
@@ -3702,7 +3721,7 @@
         </a>
 
         <!-- Tags Hierarchy Section -->
-        <div class="nav-section-title">
+        <div class="nav-section-title" id="tags-section-title">
           <span>Tags</span>
           <span class="section-action" onclick="promptNewTag()" title="New Tag"><i class="ti ti-plus"></i></span>
         </div>
@@ -4378,6 +4397,23 @@
 
     // Freenet environment detection & core module state
     const isFreenet = location.pathname.includes('/v1/contract/') || location.port === '7509' || !!window.__freenet__;
+
+    // Single-app mode (?app=…, read in <head>): the sidebar keeps only that app's views; it opens after unlock
+    const ORTO_APP = window.ORTO_APP || null;
+    const ORTO_APP_VIEWS = {
+      notes: { open: () => setFilter('all'), keep: ['filter-all', 'filter-untagged', 'filter-todo', 'filter-today', 'filter-pinned', 'filter-trash', 'tags-section-title', 'sidebar-tags-list'] },
+      calendar: { open: () => openCalendar(), keep: ['nav-calendar'] },
+      tasks: { open: () => openTasks(), keep: ['nav-tasks'] },
+      contacts: { open: () => openContacts(), keep: ['nav-contacts'] },
+      files: { open: () => openFiles(), keep: ['nav-files', 'nav-photos'] },
+      secrets: { open: () => openSecrets(), keep: ['nav-secrets'] },
+    };
+    const openOrtoApp = () => ORTO_APP ? ORTO_APP_VIEWS[ORTO_APP].open() : setFilter('all');
+    const appUrl = () => location.pathname + (ORTO_APP ? '?app=' + ORTO_APP : '');
+    if (ORTO_APP) {
+      for (const id of ['nav-spaces', ...ORTO_APP_VIEWS[ORTO_APP].keep]) document.getElementById(id)?.classList.add('app-keep');
+      document.querySelector('.login-title-group h1').textContent = document.title;
+    }
     let serverUrl = '';
     let os;       // the client the app reads and writes through: a view of `root` on your own data, or on one shared space
     let root;     // the signed-in client itself (spaces list, invitations, password)
@@ -4754,6 +4790,7 @@
       loadFeeds();
       loadTasks();
       startSpaces();
+      if (ORTO_APP) openOrtoApp();
     }
 
     // ── Authentication / Decrypt Master Vault ──
@@ -5093,6 +5130,7 @@
           const epk = await visoNewEpk();
           const nonce = epk; // Viso requires the epk as the nonce, so its signature covers the key we sent
           safeStore.setItem('orto_viso_pending_nonce', nonce);
+          if (ORTO_APP) try { localStorage.setItem('orto_pending_app', ORTO_APP); } catch (_) {} // shortcut: lost if page storage is blocked; then Orto opens whole
           await nodeKeepSoon(NODE_VISO_NONCE, nonce);
           const realOrigin = visoOrigin();
           const target = `${realOrigin}/v1/contract/web/${VISO_KEY}/?connect=v1&key=v1&epk=${epk}&challenge=${nonce}&return=${encodeURIComponent(visoReturnUrl())}`;
@@ -6842,13 +6880,13 @@ print("Welcome to Orto!")
         if (location.search.includes('pk=') || location.search.includes('viso=')) {
           try {
             const cleanOrigin = (location.origin && location.origin !== 'null') ? location.origin : `${location.protocol}//${location.host}`;
-            window.parent.postMessage({ __freenet_shell__: true, type: 'navigate', href: cleanOrigin + location.pathname + (cleanHash !== '#' ? cleanHash : '') }, '*');
+            window.parent.postMessage({ __freenet_shell__: true, type: 'navigate', href: cleanOrigin + appUrl() + (cleanHash !== '#' ? cleanHash : '') }, '*');
           } catch (_) {}
         }
       }
 
       try {
-        history.replaceState(null, '', location.pathname);
+        history.replaceState(null, '', appUrl());
       } catch (_) {}
 
       // Transition UI to locked login screen
@@ -7131,6 +7169,12 @@ print("Welcome to Orto!")
     }
     function unlinkNoteFromModal(soul) { evLinks = evLinks.filter(l => !(l.kind === 'note' && l.soul === soul)); renderEvLinks(); }
     function openLinkedNote(soul) {
+      if (ORTO_APP && ORTO_APP !== 'notes') { // single app: show the note in a panel instead of leaving for Notes
+        const n = localNotes[soul]; if (!n) return;
+        const bg = modal(`<b>${escapeHtml(n.title || 'Untitled')}</b><div class="linked-note-body" style="max-height:60vh;overflow:auto;margin:10px 0">${window.marked && window.DOMPurify ? DOMPurify.sanitize(window.marked.parse(n.body || '')) : escapeHtml(n.body || '').replace(/\n/g, '<br>')}</div><div class="cal-actions"><button class="cal-btn primary" id="linked-note-close">Close</button></div>`);
+        bg.querySelector('#linked-note-close').onclick = () => bg.remove();
+        return;
+      }
       closeEventModal(); if (typeof closeTaskModal === 'function') closeTaskModal(); closeCalendar(); if (typeof closeProjects === 'function') closeProjects(); closeBlog(); closeBookmarks(); closeFiles(); closeContacts(); closeSecrets(); closeFeeds(); closeGarden(); closeMedia(); if (typeof closeTasks === 'function') closeTasks(); if (typeof setFilter === 'function') setFilter('all'); selectNote(soul);
     }
     // events, project membership & tasks linked to the open note, shown under its title; click one to open it
@@ -8841,7 +8885,7 @@ print("Welcome to Orto!")
       selectedNoteId = null; filesCache = []; filesGroups = { folders: [], albums: [], playlists: [] }; filesFolder = filesAlbum = mediaPlaylist = null;
       document.querySelectorAll('.nav-count').forEach((el) => { if (el.id !== 'count-garden' && el.id !== 'count-spaces') el.textContent = '0'; });
       document.getElementById('space-label').textContent = currentSpace ? currentSpace.name : 'Personal';
-      setFilter('all');
+      openOrtoApp();
       syncStart(); loadNotes(); loadProjects(); loadCalendar(); loadBlog(); loadBookmarks(); loadContacts(); loadSecrets(); loadFeeds(); loadTasks();
       if (document.getElementById('sp-modal')) drawSpaces();
     }
@@ -10749,7 +10793,7 @@ print("Welcome to Orto!")
       if (esk) { try { skMatch = await visoOpenEsk(esk, urlParams.get('challenge')); } catch (err) { skErr = err; } }
       const sk = skMatch || safeStore.getItem('orto_freenet_secret') || (await nodeRead(NODE_SECRET));
       const q = new URLSearchParams(location.search);
-      try { history.replaceState(null, '', location.pathname); } catch (_) {}
+      try { history.replaceState(null, '', appUrl()); } catch (_) {}
       try {
         if (!sk) throw new Error(skErr ? skErr.message : 'the key was not returned during sign-in, please try again');
         await loginWithFreenetKey(sk, await verifyVisoCallback(q, sk));
@@ -10762,7 +10806,7 @@ print("Welcome to Orto!")
       safeStore.removeItem('orto_viso_pending_nonce');
       void nodeKeep(NODE_VISO_EPRIV, '');
       void nodeKeep(NODE_VISO_NONCE, '');
-      try { history.replaceState(null, '', location.pathname); } catch (_) {}
+      try { history.replaceState(null, '', appUrl()); } catch (_) {}
       renderLoginMode();
       showToast('Viso sign-in was cancelled');
     } else if (!isLocked) {
