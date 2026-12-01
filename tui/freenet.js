@@ -515,10 +515,13 @@ export function installFreenetRuntime({
   let lastSyncError = '';
   let lastVaultId = '';
   let wsApi = null;
+  let pendingApi = null;
   let wsApiPromise = null;
+  let hadConnected = false;
   let closed = false;
   const updateListeners = new Set();
   const statusListeners = new Set();
+  const subscribedVaults = new Map(); // paramsHex -> ContractKey
   if (typeof onStatusChange === 'function') statusListeners.add(onStatusChange);
 
   const getSyncInfo = () => ({ nodeStatus, syncState, lastRecordCount, lastSyncError, lastVaultId });
@@ -536,8 +539,9 @@ export function installFreenetRuntime({
     if (!wasmPath) throw new Error('orto_vault.wasm not found');
     const [{ blake3 }] = await Promise.all([import('@noble/hashes/blake3.js')]);
     let raw = new Uint8Array(fs.readFileSync(wasmPath));
-    // contracts/orto_vault.wasm has a 40-byte header if not stripped like web/orto_vault.wasm
-    if (path.basename(path.dirname(wasmPath)) === 'contracts' && raw.length > 40 && raw[0] !== 0x00) {
+    // fdev-packaged contracts carry a 40-byte header before the `\0asm` magic bytes
+    const isWasmMagic = (b, off) => b[off] === 0x00 && b[off + 1] === 0x61 && b[off + 2] === 0x73 && b[off + 3] === 0x6d;
+    if (raw.length > 44 && !isWasmMagic(raw, 0) && isWasmMagic(raw, 40)) {
       raw = raw.subarray(40);
     }
     const hash = blake3(raw);
@@ -559,10 +563,13 @@ export function installFreenetRuntime({
   }
 
   function closeSocket() {
-    if (wsApi?.ws && typeof wsApi.ws.close === 'function') {
-      try { wsApi.ws.close(); } catch (_) {}
+    for (const sock of [wsApi, pendingApi]) {
+      if (sock?.ws && typeof sock.ws.close === 'function') {
+        try { sock.ws.close(); } catch (_) {}
+      }
     }
     wsApi = null;
+    pendingApi = null;
     wsApiPromise = null;
   }
 
@@ -572,9 +579,10 @@ export function installFreenetRuntime({
     if (wsApiPromise) return wsApiPromise;
 
     wsApiPromise = (async () => {
-      const { FreenetWsApi } = await import('@freenetorg/freenet-stdlib');
+      const { FreenetWsApi, SubscribeRequest } = await import('@freenetorg/freenet-stdlib');
       return new Promise((resolve, reject) => {
         let settled = false;
+        let api;
         const timer = setTimeout(() => {
           if (!settled) {
             settled = true;
@@ -596,39 +604,64 @@ export function installFreenetRuntime({
           },
           onContractNotFound() {},
           onDelegateResponse() {},
-          onErr() {
+          onErr(e) {
             if (!settled) {
               settled = true;
               clearTimeout(timer);
               nodeStatus = 'local-only';
+              lastSyncError = e?.cause ? String(e.cause) : '';
               emitStatus();
               closeSocket();
               reject(new Error('Freenet node unreachable'));
+            } else if (e?.cause) {
+              lastSyncError = String(e.cause);
+              emitStatus();
             }
           },
           onOpen() {
             if (!settled) {
               settled = true;
               clearTimeout(timer);
+              const reconnected = hadConnected;
+              hadConnected = true;
               nodeStatus = 'connected';
               wsApi = api;
+              pendingApi = null;
               emitStatus();
               resolve(api);
+              if (reconnected && subscribedVaults.size) {
+                (async () => {
+                  for (const key of subscribedVaults.values()) {
+                    try { await api.subscribe(new SubscribeRequest(key)); } catch (_) {}
+                  }
+                  for (const key of subscribedVaults.values()) {
+                    const enc = key.encode();
+                    for (const fn of updateListeners) {
+                      try { fn(enc); } catch (_) {}
+                    }
+                  }
+                })().catch(() => {});
+              }
             }
           },
           onClose() {
-            wsApi = null;
+            clearTimeout(timer);
+            if (wsApi === api) wsApi = null;
+            if (pendingApi === api) pendingApi = null;
             wsApiPromise = null;
             if (!settled) {
               settled = true;
-              clearTimeout(timer);
               nodeStatus = 'local-only';
               emitStatus();
               reject(new Error('Freenet WebSocket closed'));
+            } else if (!closed) {
+              nodeStatus = 'local-only';
+              emitStatus();
             }
           }
         };
-        const api = new FreenetWsApi(new URL(normNode), handler, authToken || '');
+        api = new FreenetWsApi(new URL(normNode), handler, authToken || undefined);
+        pendingApi = api;
       });
     })().catch((err) => {
       wsApiPromise = null;
@@ -643,13 +676,14 @@ export function installFreenetRuntime({
       async getVault(paramsHex) {
         const { GetRequest } = await import('@freenetorg/freenet-stdlib');
         const key = await computeVaultKey(paramsHex);
+        subscribedVaults.set(paramsHex, key);
         lastVaultId = key.encode();
         syncState = 'syncing';
         lastSyncError = '';
         emitStatus();
         try {
           const client = await getApi();
-          const r = await withTimeout(client.get(new GetRequest(key, false, true)), 15000);
+          const r = await withTimeout(client.get(new GetRequest(key, false, true)), 30000);
           const state = r.state.length ? JSON.parse(new TextDecoder().decode(Uint8Array.from(r.state))) : { records: {}, updated_at: 0 };
           lastRecordCount = Object.values(state.records || {}).filter((rec) => rec && !rec.deleted).length;
           syncState = 'synced';
@@ -674,30 +708,45 @@ export function installFreenetRuntime({
           import('@freenetorg/freenet-stdlib/common'),
           import('@freenetorg/freenet-stdlib/client-request')
         ]);
-        const client = await getApi();
         const key = await computeVaultKey(paramsHex);
+        subscribedVaults.set(paramsHex, key);
         lastVaultId = key.encode();
-        const bytes = Array.from(new TextEncoder().encode(JSON.stringify(delta)));
-        if (exists) {
-          await withTimeout(client.update(new stdlib.UpdateRequest(
-            key,
-            new stdlib.UpdateData(stdlib.UpdateDataType.DeltaUpdate, new stdlib.DeltaUpdate(bytes))
-          )), 15000);
-          return;
+        syncState = 'syncing';
+        lastSyncError = '';
+        emitStatus();
+        try {
+          const client = await getApi();
+          const bytes = Array.from(new TextEncoder().encode(JSON.stringify(delta)));
+          if (exists) {
+            await withTimeout(client.update(new stdlib.UpdateRequest(
+              key,
+              new stdlib.UpdateData(stdlib.UpdateDataType.DeltaUpdate, new stdlib.DeltaUpdate(bytes))
+            )), 30000);
+          } else {
+            const { codeArr, hashArr } = await loadVaultCode();
+            const pb = Array.from(Uint8Array.from(paramsHex.match(/../g) ?? [], (b) => parseInt(b, 16)));
+            const contract = new stdlib.WasmContractV1(new stdCommon.ContractCodeT(codeArr, hashArr), pb, key);
+            await withTimeout(client.put(new stdlib.PutRequest(
+              new stdlib.ContractContainer(stdlib.ContractType.WasmContractV1, contract),
+              bytes,
+              new stdClient.RelatedContractsT(),
+              true
+            )), 30000);
+          }
+          syncState = 'synced';
+          emitStatus();
+        } catch (e) {
+          syncState = 'error';
+          lastSyncError = e?.message || String(e);
+          emitStatus();
+          throw e;
         }
-        const { codeArr, hashArr } = await loadVaultCode();
-        const pb = Array.from(Uint8Array.from(paramsHex.match(/../g) ?? [], (b) => parseInt(b, 16)));
-        const contract = new stdlib.WasmContractV1(new stdCommon.ContractCodeT(codeArr, hashArr), pb, key);
-        await withTimeout(client.put(new stdlib.PutRequest(
-          new stdlib.ContractContainer(stdlib.ContractType.WasmContractV1, contract),
-          bytes,
-          new stdClient.RelatedContractsT(),
-          true
-        )), 15000);
       },
       async onVaultUpdate(paramsHex, fn) {
         try {
-          const want = (await computeVaultKey(paramsHex)).encode();
+          const key = await computeVaultKey(paramsHex);
+          subscribedVaults.set(paramsHex, key);
+          const want = key.encode();
           const l = (k) => k === want && fn();
           updateListeners.add(l);
           return () => updateListeners.delete(l);

@@ -24,13 +24,26 @@ function getWsUrl(): URL {
 }
 
 let apiP: Promise<FreenetWsApi> | undefined;
+let activeApi: FreenetWsApi | undefined;
+let hadOpen = false;
+const CONNECT_TIMEOUT_MS = 8000;
+const GET_TIMEOUT_MS = 12000;
 
 /** Listeners for update notifications of subscribed contracts (by encoded contract key). */
 export const updateListeners = new Set<(key: string) => void>();
+export const reconnectListeners = new Set<() => void>();
+
+export function onReconnect(fn: () => void): () => void {
+  reconnectListeners.add(fn);
+  return () => reconnectListeners.delete(fn);
+}
 
 export function api(): Promise<FreenetWsApi> {
   return (apiP ??= new Promise((resolve, reject) => {
     const url = getWsUrl();
+    let settled = false;
+    let connectTimer: ReturnType<typeof setTimeout>;
+    let a: FreenetWsApi;
     const h: ResponseHandler = {
       onContractPut() {},
       onContractGet() {},
@@ -46,47 +59,65 @@ export function api(): Promise<FreenetWsApi> {
         console.error("Freenet WS error:", e?.cause || e);
       },
       onOpen() {
+        if (settled) return;
+        settled = true;
+        clearTimeout(connectTimer);
+        const reconnected = hadOpen;
+        hadOpen = true;
         resolve(a);
+        if (reconnected) {
+          for (const fn of reconnectListeners) {
+            try { fn(); } catch (_) {}
+          }
+        }
       },
       onClose() {
+        clearTimeout(connectTimer);
+        if (activeApi === a) activeApi = undefined;
         apiP = undefined;
-        reject(new Error("Freenet WebSocket closed"));
+        if (!settled) {
+          settled = true;
+          reject(new Error("Freenet WebSocket closed"));
+        }
       },
     };
     const loc = typeof globalThis.location !== "undefined" ? globalThis.location : null;
-    const token = loc ? (new URLSearchParams(loc.search).get("authToken") ?? "") : "";
-    const a = new FreenetWsApi(url, h, token);
+    const token = (loc ? new URLSearchParams(loc.search).get("authToken") : null) || undefined;
+    a = new FreenetWsApi(url, h, token);
+    activeApi = a;
+    connectTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      if (activeApi === a) activeApi = undefined;
+      apiP = undefined;
+      try { (a as unknown as { ws?: { close(): void } }).ws?.close(); } catch (_) {}
+      reject(new Error("Freenet WebSocket connect timeout"));
+    }, CONNECT_TIMEOUT_MS);
   }));
 }
 
 export async function resetSocket() {
-  try {
-    const a = (await api()) as unknown as { ws?: { close(): void } };
-    a.ws?.close();
-  } catch (_) {}
+  const cur = activeApi as unknown as { ws?: { close(): void } } | undefined;
+  activeApi = undefined;
   apiP = undefined;
+  if (cur?.ws) {
+    try { cur.ws.close(); } catch (_) {}
+  }
   await new Promise((r) => setTimeout(r, 300));
 }
 
-// ---------------------------------------------------------------- retrying & serialization
-async function retrying<T>(f: () => Promise<T>, tries = 3): Promise<T> {
+// ---------------------------------------------------------------- retrying
+async function retrying<T>(f: () => Promise<T>, tries = 2): Promise<T> {
   for (let i = 1; ; i++) {
     try {
       return await f();
     } catch (e) {
       if (i >= tries || !/closed|timeout/i.test(String(e))) throw e;
       console.warn(`Freenet connection retry (${i}/${tries - 1}):`, e);
-      await new Promise((r) => setTimeout(r, 1200));
+      await new Promise((r) => setTimeout(r, 800));
     }
   }
 }
-
-let chain: Promise<unknown> = Promise.resolve();
-const serial = <T>(f: () => Promise<T>): Promise<T> => {
-  const p = chain.then(f);
-  chain = p.catch(() => {});
-  return p;
-};
 
 const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T> => {
   let t: ReturnType<typeof setTimeout>;
@@ -152,27 +183,27 @@ export async function putChunk(content: Uint8Array): Promise<string> {
     key
   );
 
-  const put = retrying(async () => {
+  const sendPut = async () => {
     const client = await api();
-    await client.put(
-      new PutRequest(
-        new ContractContainer(ContractType.WasmContractV1, contract),
-        Array.from(content),
-        new RelatedContractsT()
-      )
+    await withTimeout(
+      client.put(
+        new PutRequest(
+          new ContractContainer(ContractType.WasmContractV1, contract),
+          Array.from(content),
+          new RelatedContractsT()
+        )
+      ),
+      PUT_TIMEOUT_MS
     );
-  });
+  };
 
   try {
-    await withTimeout(put, PUT_TIMEOUT_MS);
+    await retrying(sendPut, 2);
   } catch (e) {
-    put.catch(() => {});
     if (!/timeout/i.test(String(e))) throw e;
-    // Freenet node silently drops PUT if contract is already stored.
-    // Reset socket and verify it exists with a GET.
-    await resetSocket();
+    // Freenet node silently drops PUT if contract is already stored; verify existence via GET on the same socket.
     try {
-      await withTimeout(getChunk(addr), PUT_TIMEOUT_MS);
+      await getChunk(addr);
     } catch {
       throw new Error("Freenet node did not accept chunk " + addr);
     }
@@ -182,22 +213,28 @@ export async function putChunk(content: Uint8Array): Promise<string> {
   return addr;
 }
 
+const inflightGets = new Map<string, Promise<Uint8Array>>();
+
 /**
  * Fetch a content-addressed chunk from Freenet by address.
  * @param addr string
  * @returns Uint8Array chunk content
  */
 export async function getChunk(addr: string): Promise<Uint8Array> {
-  return serial(() =>
-    retrying(async () => {
-      const client = await api();
-      const r = await client.get(new GetRequest(fullKey(addr), false));
-      if (r.key?.codePart()?.length === 32) {
-        keys.set(addr, r.key);
-      }
-      return new Uint8Array(r.state);
-    })
-  );
+  const existing = inflightGets.get(addr);
+  if (existing) return existing;
+  const p = retrying(async () => {
+    const client = await api();
+    const r = await withTimeout(client.get(new GetRequest(fullKey(addr), false)), GET_TIMEOUT_MS);
+    if (r.key?.codePart()?.length === 32) {
+      keys.set(addr, r.key);
+    }
+    return new Uint8Array(r.state);
+  }, 2).finally(() => {
+    if (inflightGets.get(addr) === p) inflightGets.delete(addr);
+  });
+  inflightGets.set(addr, p);
+  return p;
 }
 
 /**

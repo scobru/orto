@@ -146,6 +146,7 @@ export function createServer(opts = {}) {
     CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, auth_hash TEXT NOT NULL, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS records (user_id INTEGER NOT NULL REFERENCES users(id), coll TEXT NOT NULL, soul TEXT NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (user_id, coll, soul));
+    CREATE TABLE IF NOT EXISTS tombstones (user_id INTEGER NOT NULL REFERENCES users(id), coll TEXT NOT NULL, soul TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (user_id, coll, soul));
     CREATE TABLE IF NOT EXISTS files (user_id INTEGER NOT NULL REFERENCES users(id), id TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (user_id, id));
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS shares (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), file_id TEXT, data TEXT, created_at INTEGER NOT NULL);
@@ -167,6 +168,8 @@ export function createServer(opts = {}) {
     get: db.prepare('SELECT soul, data, updated_at FROM records WHERE user_id = ? AND coll = ? AND soul = ?'),
     put: db.prepare('INSERT INTO records VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id, coll, soul) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at'),
     del: db.prepare('DELETE FROM records WHERE user_id = ? AND coll = ? AND soul = ?'),
+    putTombstone: db.prepare('INSERT INTO tombstones VALUES (?, ?, ?, ?) ON CONFLICT (user_id, coll, soul) DO UPDATE SET updated_at = excluded.updated_at'),
+    delTombstone: db.prepare('DELETE FROM tombstones WHERE user_id = ? AND coll = ? AND soul = ?'),
     addFile: db.prepare('INSERT INTO files VALUES (?, ?, ?)'),
     file: db.prepare('SELECT size FROM files WHERE user_id = ? AND id = ?'),
     delFile: db.prepare('DELETE FROM files WHERE user_id = ? AND id = ?'),
@@ -293,7 +296,7 @@ export function createServer(opts = {}) {
   function dropSpace(sid) {
     db.exec('BEGIN');
     try {
-      for (const t of ['records', 'shares', 'files']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(sid);
+      for (const t of ['records', 'tombstones', 'shares', 'files']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(sid);
       for (const t of ['members', 'space_links']) db.prepare(`DELETE FROM ${t} WHERE space_id = ?`).run(sid);
       db.prepare('DELETE FROM users WHERE id = ?').run(sid);
       db.exec('COMMIT');
@@ -355,7 +358,7 @@ export function createServer(opts = {}) {
         for (const m of owned) dropSpace(m.space_id); // the spaces they own go with them
         db.exec('BEGIN');
         try {
-          for (const t of ['records', 'shares', 'files', 'sessions', 'members']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(user.id);
+          for (const t of ['records', 'tombstones', 'shares', 'files', 'sessions', 'members']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(user.id);
           db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
           db.exec('COMMIT');
         } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} throw e; }
@@ -575,11 +578,14 @@ export function createServer(opts = {}) {
         delete body.soul; delete body.updatedAt;
         const now = Date.now();
         q.put.run(u.user_id, b, c, JSON.stringify(body), now);
+        q.delTombstone.run(u.user_id, b, c);
         emit(u.user_id, { coll: b, soul: c, deleted: false, record: { soul: c, ...body, updatedAt: now } });
         return json(200, { soul: c, updatedAt: now });
       }
       if (req.method === 'DELETE') {
+        const now = Date.now();
         q.del.run(u.user_id, b, c);
+        if (b !== 'posts') q.putTombstone.run(u.user_id, b, c, now);
         emit(u.user_id, { coll: b, soul: c, deleted: true });
         return json(200, { soul: c, deleted: true });
       }
@@ -794,7 +800,7 @@ ${posts.map((p) => {
       let user = q.userByName.get(name);
       if (user && user.auth_hash !== sha(auth)) throw new Error(`a user named "${name}" already exists with another password: not touching it, demo is off`);
       if (!user) { q.addUser.run(name, sha(auth), Date.now()); user = q.userByName.get(name); }
-      for (const t of ['records', 'shares', 'files', 'sessions']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(user.id);
+      for (const t of ['records', 'tombstones', 'shares', 'files', 'sessions']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(user.id);
       fs.rmSync(path.join(filesDir, String(user.id)), { recursive: true, force: true });
       const loopHost = net.isIPv6(addr.address) ? (addr.address === '::' ? '127.0.0.1' : `[${addr.address}]`) : (addr.address === '0.0.0.0' ? '127.0.0.1' : addr.address);
       const os = new Orto({ server: `http://${loopHost}:${addr.port}` });

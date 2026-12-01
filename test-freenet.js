@@ -357,17 +357,21 @@ try {
   chunkStore.delete(missingAddr);
   assert.equal(chunkStore.has(missingAddr), false, 'Chunk 1 was deleted to simulate node churn');
 
-  // Download whole file again: Reed-Solomon auto-healing must reconstruct the missing chunk
+  // Download whole file again: Reed-Solomon auto-healing must reconstruct and persist the missing chunk
   const healedAudio = await osReloaded.downloadFile(audioMeta.id);
   assert.deepEqual(healedAudio, testAudio, 'Reed-Solomon FEC successfully reconstructed missing chunk on the fly');
+  const healedMeta = (await osReloaded.listFiles()).find((f) => f.id === audioMeta.id);
+  assert.notEqual(healedMeta.chunked.freenetChunks[1], missingAddr, 'FEC auto-healing updated file metadata record');
+  assert.ok(chunkStore.has(healedMeta.chunked.freenetChunks[1]), 'FEC auto-healing persisted healed chunk in chunkStore');
 
-  // Range read covering the missing chunk must also work seamlessly
-  const healedRange = await osReloaded.readFileRange(audioMeta.id, 140, 290, audioMeta);
-  assert.deepEqual(healedRange, testAudio.subarray(140, 290), 'Range read across missing chunk reconstructed perfectly');
+  // Range read covering the healed chunk works seamlessly using refreshed metadata
+  const healedRange = await osReloaded.readFileRange(audioMeta.id, 140, 290, healedMeta);
+  assert.deepEqual(healedRange, testAudio.subarray(140, 290), 'Range read across healed chunk reconstructed perfectly');
 
-  // Exceeding parity capacity: delete 2 more shards (total 3 missing > M=2 parity)
-  chunkStore.delete(audioMeta.chunked.freenetChunks[0]);
-  chunkStore.delete(audioMeta.chunked.freenetChunks[2]);
+  // Exceeding parity capacity: delete 3 shards (> M=2 parity)
+  chunkStore.delete(healedMeta.chunked.freenetChunks[0]);
+  chunkStore.delete(healedMeta.chunked.freenetChunks[1]);
+  chunkStore.delete(healedMeta.chunked.freenetChunks[2]);
   await assert.rejects(async () => {
     await osReloaded.downloadFile(audioMeta.id);
   }, /Orto FEC: unable to reconstruct missing chunk/);
@@ -396,8 +400,16 @@ try {
     },
     async onVaultUpdate(params, fn) { listeners.set(params, [...(listeners.get(params) || []), fn]); return () => {}; },
   };
+  const isolateStorage = (c) => {
+    const m = new Map();
+    c._safeStorageGet = (k) => m.get(k) ?? null;
+    c._safeStorageSet = (k, v) => { m.set(k, String(v)); };
+    c._safeStorageRemove = (k) => { m.delete(k); };
+    c._safeStorageKeys = (p = '') => [...m.keys()].filter((k) => k.startsWith(p));
+    return c;
+  };
   const settle = () => new Promise((r) => setTimeout(r, 400)); // the vault push is debounced
-  const devA = createClient(), devB = createClient();
+  const devA = createClient(), devB = isolateStorage(createClient());
   await devA.login('fn_vault_user', 'vault-pass');
   const noteFromA = await devA.personal().writeVaultNote({ title: 'From A', body: 'replicated' });
   await settle();
@@ -407,9 +419,15 @@ try {
   const vaultOf = (c) => c._vaults.get(c._vaultPrefix()).params;
   assert.equal(vaultOf(devA), vaultOf(devB));
   assert.equal((await devB.personal().getVaultNote(noteFromA.soul)).body, 'replicated');
+  const liveA = [];
+  devA.personal().onVaultNote((n, soul, del) => liveA.push({ soul, del, title: n?.title }), true);
+  await devB.personal().writeVaultNote({ soul: noteFromA.soul, title: 'Updated from B', body: 'updated' });
+  await settle();
+  assert.ok(liveA.some((e) => e.soul === noteFromA.soul && !e.del && e.title === 'Updated from B'), 'live personal() listener received vault update');
   await devB.personal().deleteVaultNote(noteFromA.soul);
   await settle();
   assert.equal((await devA.personal().readVaultNotes()).length, 0, 'deletion reached device A');
+  assert.ok(liveA.some((e) => e.soul === noteFromA.soul && e.del), 'live personal() listener received vault deletion');
   // blog posts are public but still need the vault: Freenet keeps no browser storage between visits
   const post = await devA.publishBlogPost({ title: 'Hello Freenet', content: 'my first post' });
   await settle();

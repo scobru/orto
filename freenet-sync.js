@@ -68,16 +68,60 @@ export function signRecord(id, key, data, updated_at, deleted = false) {
 }
 
 const rowKey = (r) => `${r.coll}:${r.soul}`;
+const MAX_RECORD_DATA_BYTES = 2 * 1024 * 1024;
+const vaultable = (key, data, deleted = false) => /^[^\s|\x00-\x1f\x7f]{1,160}$/.test(key) && key.includes(':') && (deleted || (typeof data === 'string' && Buffer.byteLength(data, 'utf8') <= MAX_RECORD_DATA_BYTES));
+const unwrapCipher = (raw) => {
+  if (typeof raw === 'string' && raw.startsWith('{')) {
+    try {
+      const o = JSON.parse(raw);
+      if (o && typeof o === 'object' && typeof o.data === 'string') return o.data;
+    } catch (_) {}
+  }
+  return String(raw ?? '');
+};
+const wrapForDb = (data) => {
+  if (typeof data === 'string' && data.startsWith('{')) {
+    try {
+      const o = JSON.parse(data);
+      if (o && typeof o === 'object' && !Array.isArray(o)) return data;
+    } catch (_) {}
+  }
+  return JSON.stringify({ data: String(data ?? ''), encrypted: true });
+};
+const hasTombstones = (db) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tombstones'").get();
 
-/** Rows changed after `since`, as a delta of signed records (null when there is nothing to send). */
-export function buildDelta(db, id, userId, since = id.lastPush) {
-  const rows = db.prepare(`SELECT coll, soul, data, updated_at FROM records WHERE user_id = ? AND updated_at > ? AND coll IN (${SYNC_COLLS.map(() => '?').join(',')})`).all(userId, since, ...SYNC_COLLS);
-  if (!rows.length) return null;
+/** Rows changed after `since` (or differing from `remote`), as a delta of signed records (null when there is nothing to send). */
+export function buildDelta(db, id, userId, since = id.lastPush, remote = null) {
+  const collPlaceholders = SYNC_COLLS.map(() => '?').join(',');
+  const rows = remote
+    ? db.prepare(`SELECT coll, soul, data, updated_at FROM records WHERE user_id = ? AND coll IN (${collPlaceholders})`).all(userId, ...SYNC_COLLS)
+    : db.prepare(`SELECT coll, soul, data, updated_at FROM records WHERE user_id = ? AND updated_at > ? AND coll IN (${collPlaceholders})`).all(userId, since, ...SYNC_COLLS);
+  const tombRows = hasTombstones(db)
+    ? (remote
+      ? db.prepare(`SELECT coll, soul, updated_at FROM tombstones WHERE user_id = ? AND coll IN (${collPlaceholders})`).all(userId, ...SYNC_COLLS)
+      : db.prepare(`SELECT coll, soul, updated_at FROM tombstones WHERE user_id = ? AND updated_at > ? AND coll IN (${collPlaceholders})`).all(userId, since, ...SYNC_COLLS))
+    : [];
+  const remoteMap = remote?.records || null;
+  const entries = [];
+  for (const r of rows) {
+    const k = rowKey(r);
+    const data = unwrapCipher(r.data);
+    if (!vaultable(k, data, false)) continue;
+    if (remoteMap && remoteMap[k] && r.updated_at <= remoteMap[k].updated_at) continue;
+    entries.push({ k, data, updated_at: r.updated_at, deleted: false });
+  }
+  for (const t of tombRows) {
+    const k = rowKey(t);
+    if (!vaultable(k, '', true)) continue;
+    if (remoteMap && remoteMap[k] && t.updated_at <= remoteMap[k].updated_at) continue;
+    entries.push({ k, data: '', updated_at: t.updated_at, deleted: true });
+  }
+  if (!entries.length) return null;
   const { priv } = keyFromSecret(id.secret);
   const pHex = paramsHex(id);
-  const records = Object.fromEntries(rows.map(r => { const k = rowKey(r); return [k, signWithKey(priv, pHex, k, r.data, r.updated_at)]; }));
-  const ts = Math.max(...rows.map(r => r.updated_at));
-  return { signed: JSON.stringify({ records, updated_at: ts }), ts, count: rows.length };
+  const records = Object.fromEntries(entries.map((e) => [e.k, signWithKey(priv, pHex, e.k, e.data, e.updated_at, e.deleted)]));
+  const ts = Math.max(...entries.map((e) => e.updated_at));
+  return { signed: JSON.stringify({ records, updated_at: ts }), ts, count: entries.length };
 }
 
 /** Last-write-wins merge of a vault state into SQLite. Returns how many rows were written. */
@@ -85,6 +129,10 @@ export function applyState(db, userId, vault) {
   const get = db.prepare('SELECT updated_at FROM records WHERE user_id = ? AND coll = ? AND soul = ?');
   const put = db.prepare('INSERT INTO records VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id, coll, soul) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at');
   const del = db.prepare('DELETE FROM records WHERE user_id = ? AND coll = ? AND soul = ?');
+  const withTombs = hasTombstones(db);
+  const getTomb = withTombs ? db.prepare('SELECT updated_at FROM tombstones WHERE user_id = ? AND coll = ? AND soul = ?') : null;
+  const putTomb = withTombs ? db.prepare('INSERT INTO tombstones VALUES (?, ?, ?, ?) ON CONFLICT (user_id, coll, soul) DO UPDATE SET updated_at = excluded.updated_at') : null;
+  const delTomb = withTombs ? db.prepare('DELETE FROM tombstones WHERE user_id = ? AND coll = ? AND soul = ?') : null;
   let n = 0;
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -94,8 +142,16 @@ export function applyState(db, userId, vault) {
       const coll = k.slice(0, i), soul = k.slice(i + 1);
       if (!SYNC_COLLS.includes(coll)) continue;
       const cur = get.get(userId, coll, soul);
-      if (cur && cur.updated_at >= r.updated_at) continue;
-      if (r.deleted) del.run(userId, coll, soul); else put.run(userId, coll, soul, r.data, r.updated_at);
+      const curTomb = getTomb ? getTomb.get(userId, coll, soul) : null;
+      const curTs = Math.max(cur ? cur.updated_at : -1, curTomb ? curTomb.updated_at : -1);
+      if (curTs >= r.updated_at) continue;
+      if (r.deleted) {
+        del.run(userId, coll, soul);
+        if (putTomb) putTomb.run(userId, coll, soul, r.updated_at);
+      } else {
+        put.run(userId, coll, soul, wrapForDb(r.data), r.updated_at);
+        if (delTomb) delTomb.run(userId, coll, soul);
+      }
       n++;
     }
     db.exec('COMMIT');
@@ -107,7 +163,14 @@ export function applyState(db, userId, vault) {
 }
 
 // ── transport: the node's own CLI ───────────────────────────────────────────────────────────────────────────
-const fdev = (args, opts = {}) => execFileSync('fdev', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+function findFdev() {
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+    const winFdev = path.join(process.env.LOCALAPPDATA, 'freenet', 'bin', 'fdev.exe');
+    if (fs.existsSync(winFdev)) return winFdev;
+  }
+  return 'fdev';
+}
+const fdev = (args, opts = {}) => execFileSync(findFdev(), args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, ...opts });
 const withTmp = (fn) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orto-'));
   const tmp = (name, content) => {
@@ -152,9 +215,13 @@ export function sync(db, dataDir, userId) {
   const cid = contractId(id);
   const res = { pulled: 0, pushed: 0 };
   let exists = true;
-  try { res.pulled = applyState(db, userId, fetchVault(id, cid)); } catch (e) { exists = false; if (!/not found|NotFound/i.test(String(e.stderr || e.message))) throw e; }
-  if (!exists) { publish(id, cid); id.lastPush = 0; } // a new (or re-keyed) vault is empty: send every row
-  const d = buildDelta(db, id, userId);
+  let remoteVault = null;
+  try {
+    remoteVault = fetchVault(id, cid);
+    res.pulled = applyState(db, userId, remoteVault);
+  } catch (e) { exists = false; if (!/not found|NotFound/i.test(String(e.stderr || e.message))) throw e; }
+  if (!exists) { publish(id, cid); id.lastPush = 0; remoteVault = { records: {}, updated_at: 0 }; } // a new (or re-keyed) vault is empty: send every row
+  const d = buildDelta(db, id, userId, id.lastPush, remoteVault);
   if (d) {
     withTmp((tmp) => { fdev(['execute', 'update', cid, tmp('delta.json', d.signed)]); });
     res.pushed = d.count;

@@ -119,7 +119,7 @@ let activeFreenetRuntime = null;
 let activeFreenetClient = null;
 
 function safeExit(code = 0) {
-  Promise.resolve(activeFreenetRuntime?.flushVaults(activeFreenetClient, 800))
+  Promise.resolve(activeFreenetRuntime?.flushVaults(activeFreenetClient, 5000))
     .catch(() => {})
     .finally(() => {
       activeFreenetRuntime?.close();
@@ -1223,7 +1223,7 @@ Backend & Server (all commands):
         ...res,
         url: `${server}/blog/${os.pub}?post=${res.id}`
       }, null, 2));
-      process.exit(0);
+      safeExit(0);
       break;
     }
 
@@ -1260,7 +1260,7 @@ Backend & Server (all commands):
       await os.login(user, pass);
       const res = await os.deleteBlogPost(flags.id);
       console.log(JSON.stringify(res, null, 2));
-      process.exit(0);
+      safeExit(0);
       break;
     }
 

@@ -316,6 +316,7 @@ export class Orto {
     this._closed = false;
     this._kpc = null;
     this._vaults = null;
+    this._views = new Set();
     this._memFiles?.clear();
     const { name, key, auth, vaultSecret } = await deriveKeys(username, password);
     if (this.mode === 'freenet') {
@@ -334,6 +335,7 @@ export class Orto {
   close() {
     this._closed = true;
     this._abort?.abort();
+    if (this._base?._views) this._base._views.delete(this);
     if (!this._base && this._vaults) {
       for (const v of this._vaults.values()) {
         clearTimeout(v.timer);
@@ -504,10 +506,10 @@ export class Orto {
     const pub = hex(fromB64u((await crypto.subtle.exportKey('jwk', priv)).x));
     const salt = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(deleg ? 'orto-vault-v1|viso|' + deleg.persona : 'orto-vault-v1|' + secretHex))).slice(0, 16));
     const params = deleg ? deleg.persona + salt + hex(new TextEncoder().encode(deleg.appPath)) : pub + salt; // contracts/vault: persona || salt || app path
-    const v = { FV, params, cert: deleg?.cert ?? null, priv, exists: false, pending: new Map(), timer: null, prefix, owner: this, syncing: Promise.resolve(), flushing: Promise.resolve(), unsub: null };
+    const v = { FV, params, cert: deleg?.cert ?? null, priv, exists: false, readyDone: false, ready: null, pending: new Map(), timer: null, prefix, owner: this, syncing: Promise.resolve(), flushing: Promise.resolve(), unsub: null };
     base._vaults.set(prefix, v);
     v.unsub = await FV.onVaultUpdate(v.params, () => this._vaultSync(v).catch(() => {}));
-    this._vaultSync(v).catch((e) => console.warn('[Freenet] vault sync failed:', e));
+    v.ready = this._vaultSync(v).catch((e) => console.warn('[Freenet] vault sync failed:', e));
   }
 
   /** Pull what other devices wrote (newer wins), then push local records the network lacks or holds older. */
@@ -515,8 +517,17 @@ export class Orto {
     const run = async () => {
       const net = await v.FV.getVault(v.params);
       v.exists = net !== null;
+      v.readyDone = true;
       const remote = net?.records || {};
-      const subs = v.owner?._subs || this._subs || [];
+      const base = this._base || this;
+      const subs = new Set();
+      for (const s of base._subs || []) subs.add(s);
+      for (const s of v.owner?._subs || []) subs.add(s);
+      for (const view of base._views || []) {
+        if (!view._closed && view._vaultPrefix() === v.prefix) {
+          for (const s of view._subs || []) subs.add(s);
+        }
+      }
       for (const [k, r] of Object.entries(remote)) {
         const i = k.indexOf(':');
         if (i <= 0) continue;
@@ -555,6 +566,7 @@ export class Orto {
 
   _vaultFlush(v) {
     const run = async () => {
+      if (!v.readyDone && v.ready) await v.ready;
       if (!v.pending.size || this._closed) return;
       const batch = new Map(v.pending), records = {};
       for (const [key, rec] of batch) {
@@ -607,12 +619,15 @@ export class Orto {
         return ok(rec);
       }
       if (method === 'PUT' && soul) {
-        const rec = { soul, ...body, updatedAt: body?.updatedAt || Date.now() };
+        let prevTs = 0;
+        try { prevTs = Number(JSON.parse(this._safeStorageGet(`${prefix}${coll}:${soul}`) || 'null')?.updatedAt) || 0; } catch (_) {}
+        const nextTs = Math.max(body?.updatedAt || 0, Date.now(), prevTs + 1);
+        const rec = { soul, ...body, updatedAt: nextTs };
         this._safeStorageSet(`${prefix}${coll}:${soul}`, JSON.stringify(rec));
         this._vaultQueue(coll, soul, rec);
         if (this._subs) {
           for (const s of this._subs) {
-            if (s.coll === coll || s.coll === '_spaces') {
+            if (s.coll === coll || (coll === 'spaces' && s.coll === '_spaces')) {
               try { s.handle({ coll, record: rec, soul, data: rec.data, updated_at: rec.updatedAt }); } catch (_) {}
             }
           }
@@ -620,13 +635,16 @@ export class Orto {
         return ok({ status: 'saved' });
       }
       if (method === 'DELETE' && soul) {
-        const tomb = { soul, deleted: true, updatedAt: Date.now() }; // kept, so an older copy from the network cannot bring it back
+        let prevTs = 0;
+        try { prevTs = Number(JSON.parse(this._safeStorageGet(`${prefix}${coll}:${soul}`) || 'null')?.updatedAt) || 0; } catch (_) {}
+        const nextTs = Math.max(Date.now(), prevTs + 1);
+        const tomb = { soul, deleted: true, updatedAt: nextTs }; // kept, so an older copy from the network cannot bring it back
         this._safeStorageSet(`${prefix}${coll}:${soul}`, JSON.stringify(tomb));
         this._vaultQueue(coll, soul, tomb);
         if (this._subs) {
           for (const s of this._subs) {
             if (s.coll === coll) {
-              try { s.handle({ coll, soul, deleted: true, updated_at: Date.now() }); } catch (_) {}
+              try { s.handle({ coll, soul, deleted: true, updated_at: nextTs }); } catch (_) {}
             }
           }
         }
@@ -648,7 +666,7 @@ export class Orto {
         for (const k of keys) {
           const val = this._safeStorageGet(k);
           if (val) {
-            try { out.push(JSON.parse(val)); } catch (_) {}
+            try { const p = JSON.parse(val); if (!p.deleted) out.push(p); } catch (_) {}
           }
         }
         return ok(out);
@@ -932,8 +950,8 @@ export class Orto {
     return this.writeVaultNote({ ...n, soul, trash: false });
   }
 
-  onVaultNote(callback, listed) {
-    return this._on('vault', (n, soul, deleted) => callback(n && { ...n, id: soul }, soul, deleted), (n) => n.title !== undefined || n.trash, false, null, listed);
+  onVaultNote(callback, listed, known = null) {
+    return this._on('vault', (n, soul, deleted) => callback(n && { ...n, id: soul }, soul, deleted), (n) => n.title !== undefined || n.trash, false, known, listed);
   }
 
   // ─── Calendar ───────────────────────────────────────────────────────
@@ -1009,7 +1027,7 @@ export class Orto {
   }
 
   deleteCalendarEvent(soul) { return this._del('calendar', soul); }
-  onCalendarEvent(callback) { return this._on('calendar', callback); }
+  onCalendarEvent(callback, known = null) { return this._on('calendar', callback, () => true, false, known); }
 
   // ─── Files (stored on the server's disk, encrypted client-side by default) ──
 
@@ -1205,6 +1223,7 @@ export class Orto {
       const out = new Uint8Array(end - start);
       const indices = Array.from({ length: last - first + 1 }, (_, k) => first + k);
       const plains = new Array(indices.length);
+      let metaDirty = false;
       await chunked(indices, async (i) => {
         let plain = null;
         try {
@@ -1228,7 +1247,11 @@ export class Orto {
             plain = fecEngine.regenerateShard(available.slice(0, fec.k), i, fec);
             try {
               const healedBody = await sealChunk(this.key, plain, nonceBytes, i, totalShards);
-              fnChunks.putChunk(healedBody).catch(() => {});
+              const healedAddr = await fnChunks.putChunk(healedBody);
+              if (healedAddr && healedAddr !== freenetChunks[i]) {
+                freenetChunks[i] = healedAddr;
+                metaDirty = true;
+              }
             } catch (_) {}
           } else {
             throw fetchErr;
@@ -1236,6 +1259,10 @@ export class Orto {
         }
         plains[i - first] = plain;
       }, 4);
+      if (metaDirty && (!this._space || this._role !== 'viewer')) {
+        const { soul: _s, updatedAt: _u, ...cleanMeta } = meta;
+        await this.put('files', id, cleanMeta).catch(() => {});
+      }
       for (let i = first; i <= last; i++) {
         const plain = plains[i - first];
         const a = Math.max(start, i * effectiveChunkSize), b = Math.min(end, i * effectiveChunkSize + plain.length);
@@ -1493,6 +1520,7 @@ export class Orto {
         _abort: null,
         _closed: false
       });
+      (base._views ??= new Set()).add(v);
       // every member holding the space key derives the same vault identity, so they all read and write it
       const secret = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array([...new TextEncoder().encode('orto-space-v1|'), ...raw]))));
       await v._vaultStart(secret).catch((e) => console.warn('[Freenet] space sync off:', e));
@@ -1504,6 +1532,7 @@ export class Orto {
     const p = await unwrap(kp.priv, m.wrapped), raw = fromB64u(p.key), prevRaw = p.prev ? fromB64u(p.prev) : null;
     const v = Object.create(base);
     Object.assign(v, { key: await aesKey(raw), _raw: raw, _prevRaw: prevRaw, _prev: prevRaw && await aesKey(prevRaw), _base: base, _space: m.id, _role: m.role, spaceId: m.id, spaceName: p.name, spaceRole: m.role, _subs: null, _abort: null, _closed: false });
+    (base._views ??= new Set()).add(v);
     if (prevRaw && m.role === 'owner') await v.rotateKey();
     return v;
   }
@@ -1545,7 +1574,12 @@ export class Orto {
   }
 
   /** A view on your own data with its own event stream, independent of the others: what an app switches to when it leaves a space. */
-  personal() { const base = this._base || this; return Object.assign(Object.create(base), { _base: base, _subs: null, _abort: null, _closed: false }); }
+  personal() {
+    const base = this._base || this;
+    const v = Object.assign(Object.create(base), { _base: base, _subs: null, _abort: null, _closed: false });
+    (base._views ??= new Set()).add(v);
+    return v;
+  }
 
   // Everything below runs on a space view.
 
@@ -2095,7 +2129,7 @@ export class Orto {
   }
 
   deleteTask(soul) { return this._del('tasks', soul); }
-  onTask(callback) { return this._on('tasks', callback); }
+  onTask(callback, known = null) { return this._on('tasks', callback, () => true, false, known); }
 
   async linkToTask(taskSoul, { kind = 'note', soul }) {
     const t = await this.getTask(taskSoul);
@@ -2189,7 +2223,7 @@ export class Orto {
   }
 
   deleteProject(soul) { return this._del('projects', soul); }
-  onProject(callback) { return this._on('projects', callback); }
+  onProject(callback, known = null) { return this._on('projects', callback, () => true, false, known); }
 
   async linkToProject(projectSoul, { kind = 'note', soul }) {
     const p = await this.getProject(projectSoul);

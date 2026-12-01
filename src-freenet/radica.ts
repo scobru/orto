@@ -23,6 +23,7 @@ export type RadicaFeed = {
 
 const TIMEOUT_MS = 15000;
 const hexBytes = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
+const inflightFeeds = new Map<string, Promise<RadicaFeed | null>>();
 
 /** Contract key of a persona's feed: the same parameters Radica uses (owner key || its app path). */
 export function feedKey(ownerHex: string, codeHashHex = FEED_CODE_HASHES[0]): ContractKey {
@@ -36,24 +37,32 @@ export function feedKey(ownerHex: string, codeHashHex = FEED_CODE_HASHES[0]): Co
 }
 
 /** A persona's feed, or null when it was never published (checks current and legacy Radica contract generations). */
-export async function getFeed(ownerHex: string): Promise<RadicaFeed | null> {
-  if (!/^[0-9a-f]{64}$/.test(ownerHex)) throw new Error("not a Radica key");
-  const client = await api();
-  let lastErr: unknown;
-  for (const codeHash of FEED_CODE_HASHES) {
-    let t: ReturnType<typeof setTimeout>;
-    try {
-      const r = await Promise.race([
-        client.get(new GetRequest(feedKey(ownerHex, codeHash), false, false)),
-        new Promise<never>((_, rej) => { t = setTimeout(() => rej(new Error("Freenet request timeout")), TIMEOUT_MS); }),
-      ]).finally(() => clearTimeout(t));
-      if (r.state.length) return JSON.parse(new TextDecoder().decode(Uint8Array.from(r.state)));
-    } catch (e) {
-      if (!/not found/i.test(String(e))) lastErr = e;
+export function getFeed(ownerHex: string): Promise<RadicaFeed | null> {
+  if (!/^[0-9a-f]{64}$/.test(ownerHex)) return Promise.reject(new Error("not a Radica key"));
+  const existing = inflightFeeds.get(ownerHex);
+  if (existing) return existing;
+  const p = (async () => {
+    let lastErr: unknown;
+    for (const codeHash of FEED_CODE_HASHES) {
+      let t: ReturnType<typeof setTimeout>;
+      try {
+        const client = await api();
+        const r = await Promise.race([
+          client.get(new GetRequest(feedKey(ownerHex, codeHash), false, false)),
+          new Promise<never>((_, rej) => { t = setTimeout(() => rej(new Error("Freenet request timeout")), TIMEOUT_MS); }),
+        ]).finally(() => clearTimeout(t));
+        if (r.state.length) return JSON.parse(new TextDecoder().decode(Uint8Array.from(r.state)));
+      } catch (e) {
+        if (!/not found/i.test(String(e))) lastErr = e;
+      }
     }
-  }
-  if (lastErr) throw lastErr;
-  return null;
+    if (lastErr) throw lastErr;
+    return null;
+  })().finally(() => {
+    if (inflightFeeds.get(ownerHex) === p) inflightFeeds.delete(ownerHex);
+  });
+  inflightFeeds.set(ownerHex, p);
+  return p;
 }
 
 if (typeof globalThis !== "undefined") {

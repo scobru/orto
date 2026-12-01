@@ -3970,7 +3970,7 @@
         <div class="bm-bar">
           <button class="mobile-menu-btn" onclick="toggleSidebar()" title="Menu" aria-label="Menu"><i class="ti ti-menu-2"></i></button>
           <span class="media-tabs"><button class="cal-btn active" id="media-tab-music" onclick="mediaTabSet('music')"><i class="ti ti-music"></i> Music</button><button class="cal-btn" id="media-tab-video" onclick="mediaTabSet('video')"><i class="ti ti-movie"></i> Video</button></span>
-          <input type="search" id="media-search" placeholder="Search" oninput="mediaQuery = this.value; renderMedia()" style="flex:1;min-width:90px">
+          <input type="search" id="media-search" placeholder="Search" oninput="mediaSearch(this.value)" style="flex:1;min-width:90px">
           <button class="cal-btn" onclick="filesNewGroup()"><i class="ti ti-playlist-add"></i> <span id="media-newgroup">New playlist</span></button>
           <button class="cal-btn hidden" id="media-rengroup" onclick="filesRenameGroup()" title="Rename" aria-label="Rename"><i class="ti ti-pencil"></i></button>
           <button class="cal-btn hidden" id="media-delgroup" onclick="filesDeleteGroup()" title="Delete (the files stay)" aria-label="Delete"><i class="ti ti-folder-x"></i></button>
@@ -4274,26 +4274,47 @@
       return map;
     })();
 
-    function _syncWindowName() {
+    let _nameSyncTimer = null;
+    function _flushWindowName() {
+      if (_nameSyncTimer) { clearTimeout(_nameSyncTimer); _nameSyncTimer = null; }
       try {
-        const data = Object.fromEntries(_nameStore);
+        const data = {};
+        for (const [k, v] of _nameStore.entries()) {
+          if (k.startsWith('orto_blob:') || k.startsWith('orto_cache_') || k.startsWith('orto_freenet_links_')) continue;
+          data[k] = v;
+        }
         window.name = JSON.stringify({ __orto__: true, data });
       } catch (_) {}
     }
+    function _syncWindowName(immediate = false) {
+      if (immediate) return _flushWindowName();
+      if (_nameSyncTimer) clearTimeout(_nameSyncTimer);
+      _nameSyncTimer = setTimeout(_flushWindowName, 80);
+    }
+    window.addEventListener('pagehide', _flushWindowName);
+    window.addEventListener('beforeunload', _flushWindowName);
 
     let _hashSyncTimer = null;
+    function cancelHashSync() {
+      if (_hashSyncTimer) { clearTimeout(_hashSyncTimer); _hashSyncTimer = null; }
+    }
+    window.cancelHashSync = cancelHashSync;
     async function syncHashState(immediate = false) {
       if (_hashSyncTimer) clearTimeout(_hashSyncTimer);
       const doSync = async () => {
         const sk = safeStore.getItem('orto_freenet_secret');
         if (!sk) return;
+        const curHash = location.hash || '';
+        if (/^#(?:join|fblog|fshare)=/.test(curHash)) return;
         const obj = {};
         for (const [k, v] of _nameStore.entries()) {
           if (k === 'orto_freenet_secret') continue; // never put the key in the URL: reload takes it from page storage or the node delegate
-          if (k.startsWith('orto_rec:') || k.startsWith('orto_cache_') || k.startsWith('orto_theme') || k.startsWith('orto_freenet_')) {
+          if (k.startsWith('orto_cache_') || k.startsWith('orto_freenet_links_') || k.startsWith('orto_blob:')) continue;
+          if (k.startsWith('orto_rec:') || k.startsWith('orto_theme') || k.startsWith('orto_freenet_')) {
             obj[k] = v;
           }
         }
+        if (JSON.stringify(obj).length > 32000) return;
         const b64u = await compressStore(obj);
         if (!b64u) return;
         const newHash = '#v=' + b64u;
@@ -4326,7 +4347,7 @@
           for (const [k, v] of Object.entries(data)) {
             _nameStore.set(k, String(v));
           }
-          _syncWindowName();
+          _syncWindowName(true);
         }
       }
     }
@@ -4393,7 +4414,7 @@
 
   <!-- App logic: talks to the Orto server; all encryption happens here -->
   <script type="module">
-    import { Orto, DEFAULT_SERVER, normalizeServer, contactsToVcf, generatePassword, readShare } from './orto.js';
+    import { Orto, DEFAULT_SERVER, normalizeServer, contactsToVcf, generatePassword, readShare, parseBookmarksHtml, bookmarksToHtml, bookmarkSoul } from './orto.js';
 
     // Freenet environment detection & core module state
     const isFreenet = location.pathname.includes('/v1/contract/') || location.port === '7509' || !!window.__freenet__;
@@ -4459,7 +4480,7 @@
             <div style="font-weight:700;font-size:1.1rem;margin-bottom:16px;color:var(--text-primary)">More posts by ${escapeHtml(author)}</div>
             <div style="display:flex;flex-direction:column;gap:12px">
               ${allOtherPosts.map(op => `
-                <div style="padding:10px 14px;background:var(--input-bg,#f8f9fa);border:1px solid var(--border-color,#eaebed);border-radius:8px;cursor:pointer" onclick="showPublicBlogOverlay(window.__blogPosts['${escapeHtml(op.id)}'])">
+                <div style="padding:10px 14px;background:var(--input-bg,#f8f9fa);border:1px solid var(--border-color,#eaebed);border-radius:8px;cursor:pointer" data-id="${escapeHtml(op.id)}" onclick="showPublicBlogOverlay(window.__blogPosts[this.dataset.id])">
                   <div style="font-weight:600;color:var(--bear-red,#c4532f)">${escapeHtml(op.title || 'Untitled')}</div>
                   <small style="color:var(--text-muted,#959ba6)">${op.createdAt ? new Date(op.createdAt).toLocaleDateString(navigator.language || 'en-US') : ''}${op.tags ? ' · #' + escapeHtml(String(op.tags)) : ''}</small>
                 </div>
@@ -4488,12 +4509,13 @@
               ${tagsStr ? `<span style="margin-left:12px;background:var(--tag-bg,rgba(196,83,47,0.08));color:var(--tag-text,#c4532f);padding:2px 8px;border-radius:4px;font-size:0.8rem">#${escapeHtml(tagsStr)}</span>` : ''}
             </div>
             <div id="pb-content" class="markdown-rendered-view" style="font-size:1.1rem">
-              ${window.marked ? DOMPurify.sanitize(window.marked.parse(p.content || '')) : escapeHtml(p.content || '').replace(/\n/g, '<br>')}
+              ${window.marked && window.DOMPurify ? DOMPurify.sanitize(window.marked.parse(p.content || '')) : escapeHtml(p.content || '').replace(/\n/g, '<br>')}
             </div>
           </article>
           ${otherHtml}
         </div>
       `;
+      ov.querySelectorAll('#pb-content a').forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
 
       ov.querySelector('#pb-close').onclick = () => {
         ov.remove();
@@ -4535,8 +4557,9 @@
       const ov = document.createElement('div');
       ov.style.cssText = 'position:fixed;inset:0;z-index:99999;overflow:auto;background:var(--bg,#111);color:var(--fg,#eee);padding:24px 16px;font:16px/1.6 system-ui,sans-serif';
       const box = document.createElement('main'); box.style.cssText = 'max-width:42rem;margin:0 auto'; box.textContent = 'Decrypting…';
+      let shareBlobUrl = null;
       const close = document.createElement('button'); close.textContent = '✕ Close'; close.style.cssText = 'position:fixed;top:12px;right:16px;padding:6px 12px;cursor:pointer';
-      close.onclick = () => { ov.remove(); history.replaceState(null, '', location.pathname + location.search); };
+      close.onclick = () => { if (shareBlobUrl) { URL.revokeObjectURL(shareBlobUrl); shareBlobUrl = null; } ov.remove(); history.replaceState(null, '', location.pathname + location.search); };
       ov.append(close, box); document.body.append(ov);
       try {
         const r = await readShare(location.href);
@@ -4550,6 +4573,7 @@
         } else {
           const img = /^image\/(png|jpe?g|gif|webp|avif|bmp)$/.test(r.type);
           const url = URL.createObjectURL(new Blob([r.data], { type: img ? r.type : 'application/octet-stream' }));
+          shareBlobUrl = url;
           if (img) { const i = document.createElement('img'); i.src = url; i.alt = r.name; i.style.maxWidth = '100%'; box.append(i, document.createElement('br')); }
           const a = document.createElement('a'); a.href = url; a.download = r.name; a.textContent = 'Download ' + r.name; box.append(a);
         }
@@ -4559,6 +4583,7 @@
     // encrypt/decrypt helpers over the SDK's AES-GCM (the cache and bookmark code call them with the key pair)
     const ZEN = { encrypt: (v) => os.encrypt(v), decrypt: (c) => os.decrypt(c) };
     let isAuthenticated = false;
+    let sessionEpoch = 0;
 
     // Local decrypted notes storage
     const localNotes = {};
@@ -4719,15 +4744,15 @@
       const entries = {}; // soul -> { c: signature, b: record }
       let timer = null;
       const key = () => name + ':' + (pair ? pair.pub : 'anon') + (os && os._space ? '#' + os._space : '');
+      const persistBlob = async () => {
+        const blob = await ZEN.encrypt(entries, pair);
+        let idbOk = false;
+        try { await idb('readwrite', s => s.put(blob, key())); idbOk = true; } catch (_) {}
+        if (!idbOk) safeStore.setItem('orto_cache_' + key(), blob);
+      };
       const save = () => {
         clearTimeout(timer);
-        timer = setTimeout(async () => {
-          try {
-            const blob = await ZEN.encrypt(entries, pair);
-            try { await idb('readwrite', s => s.put(blob, key())); } catch (_) {}
-            safeStore.setItem('orto_cache_' + key(), blob);
-          } catch (_) { }
-        }, 250);
+        timer = setTimeout(() => { persistBlob().catch(() => {}); }, 250);
       };
       return {
         async load() {
@@ -4748,11 +4773,7 @@
         set(soul, sig, record) { entries[soul] = { c: sig, b: structuredClone(record) }; save(); },
         async flush() {
           clearTimeout(timer);
-          try {
-            const blob = await ZEN.encrypt(entries, pair);
-            try { await idb('readwrite', s => s.put(blob, key())); } catch (_) {}
-            safeStore.setItem('orto_cache_' + key(), blob);
-          } catch (_) { }
+          try { await persistBlob(); } catch (_) { }
         },
         del(soul) { delete entries[soul]; save(); }
       };
@@ -4932,7 +4953,10 @@
           const pubDisplay = document.getElementById('fn-pub-display');
           if (pubDisplay) pubDisplay.textContent = storedPub;
           const badge = document.getElementById('fn-persona-badge');
-          if (badge) badge.textContent = storedPersona ? 'Viso: ' + storedPersona.slice(0, 8) + '…' : 'Ed25519';
+          if (badge) {
+            const hasViso = !!safeStore.getItem('orto_viso_session');
+            badge.textContent = hasViso && storedPersona ? 'Viso: ' + storedPersona.slice(0, 8) + '…' : 'Ed25519';
+          }
         } else {
           if (hasKeyBox) hasKeyBox.classList.add('hidden');
           if (noKeyBox) noKeyBox.classList.remove('hidden');
@@ -5010,10 +5034,7 @@
         const sk = safeStore.getItem('orto_freenet_secret');
         if (!sk) return;
         const blob = new Blob([`Orto Sovereign Freenet Key: Keep this safe!\n${sk}\n`], { type: 'text/plain' });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = `orto-freenet-key.txt`;
-        a.click();
+        download(blob, 'orto-freenet-key.txt');
       };
     }
 
@@ -5111,7 +5132,7 @@
       if (existing && existing.persona === persona && existing.cert?.sig === sig && existing.cert?.challenge === challenge) {
         return existing;
       }
-      if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > 10 * 60 * 1000) throw new Error('reply too old');
+      if (!Number.isSafeInteger(ts) || ts < 0 || Math.abs(Date.now() - ts) > 10 * 60 * 1000) throw new Error('reply too old');
       const base = visoReturnUrl(), enc = new TextEncoder(), u32 = (n) => new Uint8Array(new Uint32Array([n]).buffer);
       const msg = new Uint8Array([...enc.encode('whoiam-connect-v1'), ...Uint8Array.from(persona.match(/../g), h => parseInt(h, 16)),
         ...u32(enc.encode(base).length), ...enc.encode(base), ...u32(enc.encode(challenge).length), ...enc.encode(challenge), ...new Uint8Array(new BigUint64Array([BigInt(ts)]).buffer)]);
@@ -5177,7 +5198,7 @@
         const gone = Object.keys(localNotes).filter((id) => id !== 'new' && !souls.has(id));
         gone.forEach((id) => { delete localNotes[id]; notesCache.del(id); if (selectedNoteId === id) selectedNoteId = null; });
         if (gone.length) triggerRender();
-      });
+      }, notesCache.fresh);
     }
 
     // Debounced render
@@ -5348,6 +5369,10 @@
     }
 
     // ── Master Render Function ──
+    const safeColor = (c, fb = '#c4532f') => /^#[0-9a-fA-F]{3,8}$/.test(String(c || '')) ? c : fb;
+    let _renderedEditorKey = '';
+    function invalidateEditorCache() { _renderedEditorKey = ''; }
+
     function renderApp() {
       const allNotes = Object.values(localNotes).filter(n => n && n.id !== 'new');
       const activeNotes = allNotes.filter(n => !n.trash);
@@ -5356,7 +5381,7 @@
       const trashedTasks = Object.entries(tasks).filter(([, t]) => t && t.trash).map(([id, t]) => ({ ...t, id, kind: 'task' }));
       const trashedBookmarks = Object.entries(bookmarks).filter(([, b]) => b && b.trash).map(([id, b]) => ({ ...b, id, kind: 'bookmark' }));
       const trashedContacts = Object.entries(contacts).filter(([, c]) => c && c.trash).map(([id, c]) => ({ ...c, id, kind: 'contact' }));
-      const trashedSecrets = Object.entries(secrets).filter(([, s]) => s && s.trash).map(([id, s]) => ({ ...s, id, kind: 'secret' }));
+      const trashedSecrets = Object.entries(secrets).filter(([, s]) => s && s.trash).map(([id, s]) => ({ ...s, id, secretKind: s.kind, kind: 'secret' }));
       const trashedProjects = Object.entries(projects).filter(([, p]) => p && p.trash).map(([id, p]) => ({ ...p, id, kind: 'project' }));
       const allTrashed = [
         ...trashNotes.map(n => ({ ...n, kind: 'note' })),
@@ -5382,11 +5407,13 @@
       const now = new Date();
       const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
       const tagCounts = {};
+      const noteTagsMap = new Map();
 
       activeNotes.forEach(note => {
         const tags = extractTagsFromNote(note);
+        noteTagsMap.set(note, tags);
         if (tags.length === 0) counts.untagged++;
-        if (/- \[( |x)\]/.test(note.body) && /- \[ \]/.test(note.body)) counts.todo++;
+        if (/- \[ \]/.test(note.body || '')) counts.todo++;
         if (note.timestamp >= startOfToday) counts.today++;
         if (note.pinned) counts.pinned++;
 
@@ -5426,7 +5453,7 @@
 
       // Render Tags in Sidebar
       const tagsContainer = document.getElementById('sidebar-tags-list');
-      tagsContainer.replaceChildren();
+      const tagsFrag = document.createDocumentFragment();
       Object.entries(tagCounts).sort().forEach(([tagName, count]) => {
         const isTagActive = currentFilter === `tag:${tagName}`;
         const item = document.createElement('a');
@@ -5439,23 +5466,24 @@
           <span class="nav-text">${escapeHtml(tagName)}</span>
           <span class="nav-count">${count}</span>
         `;
-        tagsContainer.appendChild(item);
+        tagsFrag.appendChild(item);
       });
+      tagsContainer.replaceChildren(tagsFrag);
 
       // Filter items for list
       let filtered = currentFilter === 'trash' ? allTrashed : activeNotes;
 
       if (currentFilter === 'untagged') {
-        filtered = filtered.filter(n => extractTagsFromNote(n).length === 0);
+        filtered = filtered.filter(n => (noteTagsMap.get(n) || extractTagsFromNote(n)).length === 0);
       } else if (currentFilter === 'todo') {
-        filtered = filtered.filter(n => /- \[ \]/.test(n.body));
+        filtered = filtered.filter(n => /- \[ \]/.test(n.body || ''));
       } else if (currentFilter === 'today') {
         filtered = filtered.filter(n => n.timestamp >= startOfToday);
       } else if (currentFilter === 'pinned') {
         filtered = filtered.filter(n => n.pinned);
       } else if (currentFilter.startsWith('tag:')) {
         const targetTag = currentFilter.substring(4);
-        filtered = filtered.filter(n => extractTagsFromNote(n).includes(targetTag));
+        filtered = filtered.filter(n => (noteTagsMap.get(n) || extractTagsFromNote(n)).includes(targetTag));
       }
 
       // Search filter
@@ -5470,7 +5498,7 @@
           filtered = filtered.filter(n =>
             (n.title || '').toLowerCase().includes(q) ||
             (n.body || '').toLowerCase().includes(q) ||
-            extractTagsFromNote(n).some(t => t.includes(q))
+            (noteTagsMap.get(n) || extractTagsFromNote(n)).some(t => t.includes(q))
           );
         }
       }
@@ -5527,6 +5555,7 @@
         emptyState.classList.add('hidden');
 
         if (currentFilter === 'trash') {
+          const cardsFrag = document.createDocumentFragment();
           filtered.forEach(item => {
             const card = document.createElement('div');
             const isNote = item.kind === 'note';
@@ -5658,7 +5687,7 @@
                     </div>
                     <span style="font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(108,117,125,0.15);color:#6c757d;font-weight:600;flex-shrink:0;">Secret</span>
                   </div>
-                  <p class="note-card-preview">${escapeHtml([item.username, item.url, item.kind].filter(Boolean).join(' · '))}</p>
+                  <p class="note-card-preview">${escapeHtml([item.username, item.url, item.secretKind].filter(Boolean).join(' · '))}</p>
                   <div class="note-card-footer" style="display:flex;align-items:center;justify-content:space-between;margin-top:6px;">
                     <span class="note-card-date">${formatRelativeDate(item.createdAt)}</span>
                     <div style="display:flex;gap:4px;" onclick="event.stopPropagation()">
@@ -5674,7 +5703,7 @@
                 <div class="note-card-main">
                   <div class="note-card-title-row" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
                     <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
-                      <span class="proj-dot" style="--proj-color:${escapeHtml(item.color || '#c4532f')}"></span>
+                      <span class="proj-dot" style="--proj-color:${safeColor(item.color)}"></span>
                       <h4 class="note-card-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.name)}</h4>
                     </div>
                     <span style="font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(46,196,182,0.14);color:#0f9d8f;font-weight:600;flex-shrink:0;">Project</span>
@@ -5690,9 +5719,11 @@
                 </div>
               `;
             }
-            container.appendChild(card);
+            cardsFrag.appendChild(card);
           });
+          container.appendChild(cardsFrag);
         } else {
+          const cardsFrag = document.createDocumentFragment();
           filtered.forEach(note => {
             const card = document.createElement('div');
             const isSelected = selectedNoteId === note.id;
@@ -5712,7 +5743,7 @@
                 <p class="note-card-preview">${renderSnippetWithTags(note.body)}</p>
                 <div class="note-card-footer">
                   <span class="note-card-date">${dateStr}</span>
-                  ${noteProj ? `<span class="note-card-project" style="--proj-color:${escapeHtml(noteProj.color || '#c4532f')}"><span class="proj-dot"></span><span>${escapeHtml(noteProj.name)}</span></span>` : ''}
+                  ${noteProj ? `<span class="note-card-project" style="--proj-color:${safeColor(noteProj.color)}"><span class="proj-dot"></span><span>${escapeHtml(noteProj.name)}</span></span>` : ''}
                 </div>
               </div>
               ${thumbUrl ? `
@@ -5721,8 +5752,9 @@
                 </div>
               ` : ''}
             `;
-            container.appendChild(card);
+            cardsFrag.appendChild(card);
           });
+          container.appendChild(cardsFrag);
         }
       }
 
@@ -5782,21 +5814,29 @@
           textarea.value = note.body || '';
         }
 
-        // Render preview only when preview pane is visible
+        // Render preview only when preview pane is visible and body/note/wiki-targets changed
         if (!isEditMode) {
-          renderedView.replaceChildren(renderMarkdownWithInteractions(note.body || ''));
-          renderedView.querySelectorAll('.bear-checkbox').forEach(box => {
-            box.addEventListener('change', (e) => {
-              e.stopPropagation();
-              if (note.trash) return;
-              const index = parseInt(e.target.dataset.todoIndex, 10);
-              toggleCheckboxAtIndex(index, e.target.checked);
-            });
-            box.addEventListener('click', (e) => {
-              e.stopPropagation();
-            });
-          });
-          noteHydrateAttachments(renderedView);
+          const wikiTargetsSig = (note.body || '').includes('[[')
+            ? Object.entries(localNotes).filter(([id, n]) => id !== 'new' && n && !n.trash).map(([id, n]) => id + ':' + (n.title || '')).join('|')
+            : '';
+          const edKey = `${selectedNoteId}\0${!!note.trash}\0${note.body || ''}\0${wikiTargetsSig}`;
+          if (_renderedEditorKey !== edKey) {
+            _renderedEditorKey = edKey;
+            renderedView.replaceChildren(renderMarkdownWithInteractions(note.body || '', !!note.trash));
+            if (!note.trash) {
+              renderedView.querySelectorAll('.bear-checkbox').forEach(box => {
+                box.addEventListener('change', (e) => {
+                  e.stopPropagation();
+                  const index = parseInt(e.target.dataset.todoIndex, 10);
+                  toggleCheckboxAtIndex(index, e.target.checked);
+                });
+                box.addEventListener('click', (e) => {
+                  e.stopPropagation();
+                });
+              });
+            }
+            noteHydrateAttachments(renderedView);
+          }
         }
 
         // Update stats
@@ -5846,7 +5886,7 @@
     }
 
     // Markdown Parser with Task List interactivity, Wiki-links & Highlighted Bear Tags
-    function renderMarkdownWithInteractions(text) {
+    function renderMarkdownWithInteractions(text, readOnly = false) {
       const wrap = document.createElement('div');
       if (!text) {
         const p = document.createElement('p');
@@ -5856,7 +5896,7 @@
         return wrap;
       }
 
-      if (window.marked) {
+      if (window.marked && window.DOMPurify) {
         wrap.appendChild(DOMPurify.sanitize(window.marked.parse(text), { RETURN_DOM_FRAGMENT: true }));
       } else {
         const lines = text.split('\n');
@@ -5870,7 +5910,7 @@
       wrap.querySelectorAll('input[type="checkbox"]').forEach((box) => {
         box.className = 'bear-checkbox';
         box.dataset.todoIndex = String(todoCount++);
-        box.disabled = false;
+        box.disabled = !!readOnly;
         const li = box.closest('li');
         if (li) li.classList.add('task-list-item');
       });
@@ -5967,13 +6007,34 @@
     // Attachments: a note holds `[name](#orto-file=ID)` / `![name](#orto-file=ID)` pointing at a file in Files (encrypted, fetched on view).
     // The `#` URL survives DOMPurify; the rendered view swaps it for a decrypted blob URL. Not resolved in public shared notes.
     const attachCache = new Map(); // id -> blob URL, kept for the session so re-renders don't refetch
+    const attachPending = new Map(); // id -> in-flight promise
+    let filesListInflight = null;
     async function attachUrl(id) {
       if (attachCache.has(id)) return attachCache.get(id);
-      const meta = filesCache.find(f => f.id === id) || (await os.listFiles()).find(f => f.id === id);
-      if (!meta) throw new Error('Attachment not found (deleted from Files?)');
-      const url = URL.createObjectURL(new Blob([await os.downloadFile(id, { meta })], { type: isPhoto(meta) && /^image\//.test(meta.type || '') ? meta.type : '' }));
-      attachCache.set(id, url);
-      return url;
+      if (attachPending.has(id)) return attachPending.get(id);
+      const epoch = sessionEpoch;
+      const job = (async () => {
+        let meta = filesCache.find(f => f.id === id);
+        if (!meta) {
+          filesListInflight ||= os.listFiles().then((list) => {
+            if (epoch === sessionEpoch) filesCache = list;
+            return list;
+          }).finally(() => { filesListInflight = null; });
+          const list = await filesListInflight;
+          meta = list.find(f => f.id === id);
+        }
+        if (!meta) throw new Error('Attachment not found (deleted from Files?)');
+        const bytes = await os.downloadFile(id, { meta });
+        if (epoch !== sessionEpoch) throw new Error('Session closed');
+        if (attachCache.has(id)) return attachCache.get(id);
+        const url = URL.createObjectURL(new Blob([bytes], { type: isPhoto(meta) && /^image\//.test(meta.type || '') ? meta.type : '' }));
+        attachCache.set(id, url);
+        return url;
+      })().finally(() => {
+        if (attachPending.get(id) === job) attachPending.delete(id);
+      });
+      attachPending.set(id, job);
+      return job;
     }
     function noteHydrateAttachments(root) {
       root.querySelectorAll('img[src^="#orto-file="]').forEach(img => {
@@ -6005,7 +6066,8 @@
       list.onclick = (e) => {
         const row = e.target.closest('[data-id]'); if (!row) return;
         const f = files.find(x => x.id === row.dataset.id);
-        const name = f.name.replace(/[\[\]\n]/g, ' ');
+        if (!f) return;
+        const name = (f.name || 'file').replace(/[\[\]\n]/g, ' ');
         const md = `${isPhoto(f) ? '!' : ''}[${name}](#orto-file=${f.id})`;
         closeModal('attach-modal-bg');
         isEditMode = true; renderEditor();
@@ -6015,24 +6077,39 @@
       };
     }
 
-    // Toggle interactive checkbox in markdown body & auto-save
+    // Toggle interactive checkbox in markdown body & auto-save (ignores checkboxes inside fenced code blocks)
     function toggleCheckboxAtIndex(targetIndex, newChecked) {
       if (!selectedNoteId) return;
       const note = localNotes[selectedNoteId];
       if (!note || note.trash || !note.body) return;
 
       let count = 0;
-      const updatedBody = note.body.replace(/^([\s]*(?:[-*+]|\d+\.)\s*\[)([ xX])(\])/gm, (match, prefix, state, suffix) => {
-        const index = count++;
-        if (index === targetIndex) {
-          return `${prefix}${newChecked ? 'x' : ' '}${suffix}`;
+      let inFence = false;
+      let fenceChar = '';
+      let fenceLen = 0;
+      const updatedBody = note.body.split('\n').map((line) => {
+        const fence = line.match(/^\s*(`{3,}|~{3,})/);
+        if (fence) {
+          if (!inFence) {
+            inFence = true;
+            fenceChar = fence[1][0];
+            fenceLen = fence[1].length;
+          } else if (fence[1][0] === fenceChar && fence[1].length >= fenceLen && /^\s*(`+|~+)\s*$/.test(line)) {
+            inFence = false;
+          }
+          return line;
         }
-        return match;
-      });
+        if (inFence) return line;
+        return line.replace(/^([\s]*(?:[-*+]|\d+\.)\s*\[)([ xX])(\])/, (match, prefix, state, suffix) => {
+          const index = count++;
+          return index === targetIndex ? `${prefix}${newChecked ? 'x' : ' '}${suffix}` : match;
+        });
+      }).join('\n');
 
       note.body = updatedBody;
       const textarea = document.getElementById('editor-textarea');
       if (textarea) textarea.value = updatedBody;
+      invalidateEditorCache();
       saveActiveNote(true);
       triggerRender();
     }
@@ -6051,71 +6128,89 @@
     }
 
     // ── Saving & Auto-Save ──
+    let _noteSaveChain = Promise.resolve();
     async function saveActiveNote(silent = false) {
       if (!isAuthenticated || !selectedNoteId) return;
+      if (autoSaveTimeout) { clearTimeout(autoSaveTimeout); autoSaveTimeout = null; }
+      const run = async () => {
+        if (!isAuthenticated || !selectedNoteId) return;
+        const activeId = selectedNoteId;
+        const isNew = activeId === 'new';
+        const currentNote = localNotes[activeId] || {};
+        if (currentNote.trash) return;
 
-      const activeId = selectedNoteId;
-      const isNew = activeId === 'new';
-      const currentNote = isNew ? {} : (localNotes[activeId] || {});
-      if (currentNote.trash) return;
+        const titleInput = document.getElementById('editor-title');
+        const bodyInput = document.getElementById('editor-textarea');
+        const rawTitle = titleInput.value;
+        const title = rawTitle.trim() || 'Untitled Note';
+        const body = bodyInput.value;
+        const cat = currentNote.cat || '';
+        const isPinned = !!currentNote.pinned;
+        const projectId = currentNote.projectId || '';
+        const links = currentNote.links;
+        const savedAt = Date.now();
+        const soul = isNew
+          ? (currentNote._pendingSoul || (currentNote._pendingSoul = 'vault-' + savedAt + '-' + Math.random().toString(36).substring(7)))
+          : activeId;
 
-      const titleInput = document.getElementById('editor-title');
-      const bodyInput = document.getElementById('editor-textarea');
-      const title = titleInput.value.trim() || 'Untitled Note';
-      const body = bodyInput.value;
-      const cat = currentNote.cat || '';
-      const isPinned = !!currentNote.pinned;
-      const projectId = currentNote.projectId || '';
-      const links = currentNote.links;
-      const savedAt = Date.now();
-      const soul = isNew ? ('vault-' + savedAt + '-' + Math.random().toString(36).substring(7)) : activeId;
-
-      try {
-        await os.writeVaultNote({
-          title,
-          body,
-          cat,
-          pinned: isPinned,
-          projectId,
-          ...(links !== undefined && { links }),
-          trash: false,
-          soul
-        });
-        const isSameActive = isNew ? selectedNoteId === 'new' : selectedNoteId === soul;
-        if (isSameActive && !isNew && (titleInput.value !== title || bodyInput.value !== body)) {
-          queueAutoSave();
-          return;
+        try {
+          await os.writeVaultNote({
+            title,
+            body,
+            cat,
+            pinned: isPinned,
+            projectId,
+            ...(links !== undefined && { links }),
+            trash: false,
+            soul
+          });
+          const isSameActive = isNew ? selectedNoteId === 'new' : selectedNoteId === soul;
+          const dirtyWhileSaving = isSameActive && (titleInput.value !== rawTitle || bodyInput.value !== body);
+          const savedRec = {
+            id: soul,
+            title,
+            body,
+            cat,
+            pinned: isPinned,
+            projectId,
+            ...(links !== undefined && { links }),
+            trash: false,
+            timestamp: savedAt
+          };
+          if (!dirtyWhileSaving && (isSameActive || !localNotes[soul])) {
+            localNotes[soul] = savedRec;
+          } else if (!localNotes[soul]) {
+            localNotes[soul] = savedRec;
+          }
+          if (isNew) {
+            delete localNotes['new'];
+            if (selectedNoteId === 'new') selectedNoteId = soul;
+            if (dirtyWhileSaving) {
+              localNotes[soul] = { ...savedRec, title: titleInput.value, body: bodyInput.value };
+            }
+          }
+          const sig = JSON.stringify([title, body, cat, isPinned, false, projectId, savedAt]);
+          notesCache.set(soul, sig, savedRec);
+          if (typeof notesCache.flush === 'function') {
+            await notesCache.flush();
+          }
+          if (typeof window.syncHashState === 'function') {
+            await window.syncHashState(true);
+          }
+          if (dirtyWhileSaving) {
+            queueAutoSave();
+            return;
+          }
+          if (!silent) showToast(isNew ? "Note encrypted & secured" : "Note saved");
+          triggerRender();
+        } catch (err) {
+          console.error("Storage failed:", err.message);
+          if (!silent) showToast("Save failed: " + err.message);
         }
-        const savedRec = {
-          id: soul,
-          title,
-          body,
-          cat,
-          pinned: isPinned,
-          projectId,
-          ...(links !== undefined && { links }),
-          trash: false,
-          timestamp: savedAt
-        };
-        if (isSameActive || !localNotes[soul]) localNotes[soul] = savedRec;
-        if (isNew) {
-          delete localNotes['new'];
-          if (selectedNoteId === 'new') selectedNoteId = soul;
-        }
-        const sig = JSON.stringify([title, body, cat, isPinned, false, projectId, savedAt]);
-        notesCache.set(soul, sig, savedRec);
-        if (typeof notesCache.flush === 'function') {
-          await notesCache.flush();
-        }
-        if (typeof window.syncHashState === 'function') {
-          await window.syncHashState(true);
-        }
-        if (!silent) showToast(isNew ? "Note encrypted & secured" : "Note saved");
-        triggerRender();
-      } catch (err) {
-        console.error("Storage failed:", err.message);
-        if (!silent) showToast("Save failed: " + err.message);
-      }
+      };
+      const p = _noteSaveChain.then(run, run);
+      _noteSaveChain = p.catch(() => {});
+      return p;
     }
 
     // Auto-save debouncer
@@ -6164,62 +6259,46 @@
       const end = textarea.selectionEnd;
       const selected = textarea.value.substring(start, end);
       let replacement = '';
-      let cursorOffset = 0;
 
       switch (action) {
         case 'h1':
           replacement = `\n# ${selected || 'Heading 1'}\n`;
-          cursorOffset = replacement.length;
           break;
         case 'h2':
           replacement = `\n## ${selected || 'Heading 2'}\n`;
-          cursorOffset = replacement.length;
           break;
         case 'todo':
           replacement = `\n- [ ] ${selected || 'New task'}\n`;
-          cursorOffset = replacement.length;
           break;
         case 'list':
           replacement = `\n- ${selected || 'List item'}\n`;
-          cursorOffset = replacement.length;
           break;
         case 'bold':
           replacement = `**${selected || 'bold text'}**`;
-          cursorOffset = replacement.length;
           break;
         case 'italic':
           replacement = `*${selected || 'italic text'}*`;
-          cursorOffset = replacement.length;
           break;
         case 'highlight':
           replacement = `<mark>${selected || 'highlighted'}</mark>`;
-          cursorOffset = replacement.length;
           break;
-        case 'link':
+        case 'link': {
           const url = prompt("Enter URL:", "https://");
-          if (url) {
-            replacement = `[${selected || 'link text'}](${url})`;
-            cursorOffset = replacement.length;
-          } else {
-            return;
-          }
+          if (!url) return;
+          replacement = `[${selected || 'link text'}](${url})`;
           break;
+        }
         case 'table':
           replacement = `\n| Information | Detail | Reference |\n|---|---|---|\n| Status | Active | [Link ↗](https://) |\n| Notes | Bear format | Ready |\n`;
-          cursorOffset = replacement.length;
           break;
-        case 'image':
+        case 'image': {
           const imgUrl = prompt("Enter Image URL:", "https://images.unsplash.com/photo-1589656966895-2f33e7653819?w=800");
-          if (imgUrl) {
-            replacement = `\n![${selected || 'Image description'}](${imgUrl})\n`;
-            cursorOffset = replacement.length;
-          } else {
-            return;
-          }
+          if (!imgUrl) return;
+          replacement = `\n![${selected || 'Image description'}](${imgUrl})\n`;
           break;
+        }
         case 'code':
           replacement = `\n\`\`\`\n${selected || '// code here'}\n\`\`\`\n`;
-          cursorOffset = replacement.length;
           break;
       }
 
@@ -6334,7 +6413,7 @@
       try {
         const r = await Promise.allSettled(DEMO[kind]());
         const failed = r.filter(x => x.status === 'rejected');
-        showToast(failed.length ? 'Some examples failed: ' + failed[0].reason.message : 'Example ' + kind + ' added');
+        showToast(failed.length ? 'Some examples failed: ' + (failed[0].reason?.message || failed[0].reason) : 'Example ' + kind + ' added');
       } catch (e) { showToast(e.message); }
     }
     window.loadDemo = loadDemo;
@@ -6418,16 +6497,27 @@ print("Welcome to Orto!")
       ];
 
       showToast("Importing Bear demo notes...");
-
-      for (const sample of samples) {
-        await os.writeVaultNote({ title: sample.title, body: sample.body, cat: sample.cat, pinned: sample.title.includes("Polar") });
+      try {
+        for (const sample of samples) {
+          await os.writeVaultNote({ title: sample.title, body: sample.body, cat: sample.cat, pinned: sample.title.includes("Polar") });
+        }
+        showToast("Bear demo notes loaded!");
+      } catch (e) {
+        showToast("Demo import failed: " + e.message);
       }
-
-      showToast("Bear demo notes loaded!");
     }
 
     // ── Helper Actions ──
+    function flushPendingNoteSave() {
+      if (autoSaveTimeout) {
+        clearTimeout(autoSaveTimeout);
+        autoSaveTimeout = null;
+        if (selectedNoteId) void saveActiveNote(true);
+      }
+    }
+
     function selectNote(id) {
+      if (selectedNoteId && selectedNoteId !== id) flushPendingNoteSave();
       if (selectedNoteId === 'new' && id !== 'new') {
         delete localNotes['new'];
       }
@@ -6443,6 +6533,7 @@ print("Welcome to Orto!")
     }
 
     function createNewNote(initialProjectId = '') {
+      if (selectedNoteId) flushPendingNoteSave();
       if (currentFilter === 'trash') setFilter('all');
       selectedNoteId = 'new';
       isEditMode = true;
@@ -6489,7 +6580,7 @@ print("Welcome to Orto!")
     function togglePinActiveNote() {
       if (!selectedNoteId || selectedNoteId === 'new') return;
       const note = localNotes[selectedNoteId];
-      if (!note) return;
+      if (!note || note.trash) return;
 
       note.pinned = !note.pinned;
       saveActiveNote(true);
@@ -6507,6 +6598,8 @@ print("Welcome to Orto!")
       navigator.clipboard.writeText(fullContent).then(() => {
         showToast("Markdown copied to clipboard");
         closePopovers();
+      }).catch(() => {
+        showToast("Copy not allowed here");
       });
     }
 
@@ -6517,14 +6610,7 @@ print("Welcome to Orto!")
 
       const fullContent = `# ${note.title}\n\n${note.body}`;
       const blob = new Blob([fullContent], { type: 'text/markdown;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${(note.title || 'untitled').replace(/[^a-z0-9_\-\u00C0-\u017F]/gi, '_')}.md`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      download(blob, `${(note.title || 'untitled').replace(/[^a-z0-9_\-\u00C0-\u017F]/gi, '_')}.md`);
       closePopovers();
       showToast("Exported .md file");
     }
@@ -6648,16 +6734,17 @@ print("Welcome to Orto!")
       if (!confirm(`Permanently delete all ${total} items in Trash? This cannot be undone.`)) return;
 
       try {
+        let failed = 0;
         const runBatched = async (items, fn) => {
           for (let i = 0; i < items.length; i += 8) await Promise.all(items.slice(i, i + 8).map(fn));
         };
-        await runBatched(tNotes, ([id]) => os.deleteVaultNote(id).then(() => { delete localNotes[id]; notesCache.del(id); }).catch(() => {}));
-        await runBatched(tProjects, ([id]) => os.deleteProject(id).then(() => { delete projects[id]; projectsCache.del(id); }).catch(() => {}));
-        await runBatched(tEvents, ([id]) => os.deleteCalendarEvent(id).then(() => { delete calEvents[id]; calCache.del(id); }).catch(() => {}));
-        await runBatched(tTasks, ([id]) => os.deleteTask(id).then(() => { delete tasks[id]; tasksCache.del(id); }).catch(() => {}));
-        await runBatched(tBookmarks, ([id]) => os.deleteBookmark(id).then(() => { delete bookmarks[id]; bmCache.del(id); }).catch(() => {}));
-        await runBatched(tContacts, ([id]) => os.deleteContact(id).then(() => { delete contacts[id]; }).catch(() => {}));
-        await runBatched(tSecrets, ([id]) => os.deleteSecret(id).then(() => { delete secrets[id]; }).catch(() => {}));
+        await runBatched(tNotes, ([id]) => os.deleteVaultNote(id).then(() => { delete localNotes[id]; notesCache.del(id); }).catch(() => { failed++; }));
+        await runBatched(tProjects, ([id]) => os.deleteProject(id).then(() => { delete projects[id]; projectsCache.del(id); }).catch(() => { failed++; }));
+        await runBatched(tEvents, ([id]) => os.deleteCalendarEvent(id).then(() => { delete calEvents[id]; calCache.del(id); }).catch(() => { failed++; }));
+        await runBatched(tTasks, ([id]) => os.deleteTask(id).then(() => { delete tasks[id]; tasksCache.del(id); }).catch(() => { failed++; }));
+        await runBatched(tBookmarks, ([id]) => os.deleteBookmark(id).then(() => { delete bookmarks[id]; bmCache.del(id); }).catch(() => { failed++; }));
+        await runBatched(tContacts, ([id]) => os.deleteContact(id).then(() => { delete contacts[id]; }).catch(() => { failed++; }));
+        await runBatched(tSecrets, ([id]) => os.deleteSecret(id).then(() => { delete secrets[id]; }).catch(() => { failed++; }));
         for (const c of [notesCache, projectsCache, calCache, tasksCache, bmCache]) {
           if (typeof c.flush === 'function') await c.flush();
         }
@@ -6669,19 +6756,29 @@ print("Welcome to Orto!")
         document.getElementById('count-secrets').textContent = Object.values(secrets).filter(s => !s.trash).length;
         if (selectedNoteId && !localNotes[selectedNoteId]) selectedNoteId = null;
         if (typeof window.syncHashState === 'function') await window.syncHashState(true);
-        showToast('Trash emptied');
+        showToast(failed ? `Trash partially emptied (${failed} failed)` : 'Trash emptied');
         triggerRender();
       } catch (err) {
         showToast('Error emptying trash: ' + err.message);
       }
     }
 
-    function setFilter(filter) {
-      closeCalendar();
+    function closeAllViews() {
+      if (typeof closeCalendar === 'function') closeCalendar();
       if (typeof closeProjects === 'function') closeProjects();
-      closeBlog();
-      closeBookmarks(); closeFiles(); closeContacts(); closeSecrets(); closeFeeds(); closeGarden(); closeMedia();
-      closeTasks();
+      if (typeof closeBlog === 'function') closeBlog();
+      if (typeof closeBookmarks === 'function') closeBookmarks();
+      if (typeof closeFiles === 'function') closeFiles();
+      if (typeof closeContacts === 'function') closeContacts();
+      if (typeof closeSecrets === 'function') closeSecrets();
+      if (typeof closeFeeds === 'function') closeFeeds();
+      if (typeof closeGarden === 'function') closeGarden();
+      if (typeof closeMedia === 'function') closeMedia();
+      if (typeof closeTasks === 'function') closeTasks();
+    }
+
+    function setFilter(filter) {
+      closeAllViews();
       currentFilter = filter;
       triggerRender();
       if (window.innerWidth <= 768) {
@@ -6774,7 +6871,7 @@ print("Welcome to Orto!")
       infoPopover.classList.add('hidden');
       if (filterDropdown) filterDropdown.classList.add('hidden');
       popover.classList.toggle('hidden');
-      aiMod().then(ai => ['menu-suggest-tags', 'menu-suggest-emoji'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !ai.aiEnabled()))); // only when switched on in Settings
+      aiMod().then(ai => ['menu-suggest-tags', 'menu-suggest-emoji'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !ai.aiEnabled()))).catch(() => {}); // only when switched on in Settings
     }
 
     function closePopovers() {
@@ -6829,8 +6926,10 @@ print("Welcome to Orto!")
     }, { passive: true });
 
     function logout() {
+      sessionEpoch++;
       stopMedia();
       safeStore.setItem('orto_locked', '1');
+      if (typeof window.cancelHashSync === 'function') window.cancelHashSync();
       try { if (hasServiceWorker()) navigator.serviceWorker.controller?.postMessage({ type: 'orto-media-clear' }); } catch (_) { }
 
       // Close active sessions
@@ -6843,27 +6942,38 @@ print("Welcome to Orto!")
       window.os = null;
       window.pair = null;
 
-      // Reset caches, timers, blob URLs, and all in-memory collections
+      // Reset caches, timers, blob URLs, modals, views, and all in-memory collections
       if (autoSaveTimeout) { clearTimeout(autoSaveTimeout); autoSaveTimeout = null; }
       if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
       if (bmTimer) { clearTimeout(bmTimer); bmTimer = null; }
+      if (bmSearchTimer) { clearTimeout(bmSearchTimer); bmSearchTimer = null; }
+      if (typeof syncDone === 'function') syncDone();
+      closeAllViews();
+      document.querySelectorAll('.cal-modal-bg, .public-blog-overlay').forEach(el => el.remove());
       for (const c of [bmCache, notesCache, calCache, tasksCache, projectsCache]) {
         try { c.reset(); } catch (_) {}
       }
       for (const map of [localNotes, projects, calEvents, blogPosts, bookmarks, contacts, secrets, feeds, feedData, tasks]) {
         for (const k of Object.keys(map)) delete map[k];
       }
-      if (typeof projectsMode !== 'undefined') projectsMode = false;
+      Object.assign(radica, { me: null, people: {}, posts: [], following: [], busy: false, at: 0, err: '', sel: null, found: false });
+      feedBusy = false;
       if (typeof selectedProjectId !== 'undefined') selectedProjectId = null;
-      document.body.classList.remove('projects-mode');
       secShown.clear();
       mediaParams.clear();
       attachCache.forEach((u) => { try { URL.revokeObjectURL(u); } catch (_) {} });
       attachCache.clear();
-      filesCache = []; filesGroups = {};
+      attachPending.clear();
+      filesListInflight = null;
+      filesCache = []; filesGroups = { folders: [], albums: [], playlists: [] };
+      filesFolder = filesAlbum = mediaPlaylist = null;
       currentSpace = null; spaceList = [];
       selectedNoteId = null;
+      invalidateEditorCache();
+      document.body.classList.remove('in-space');
       document.querySelectorAll('.nav-count').forEach((el) => { el.textContent = '0'; });
+      const spaceLbl = document.getElementById('space-label');
+      if (spaceLbl) spaceLbl.textContent = 'Personal';
       const loginBtn = document.getElementById('login-btn');
       if (loginBtn) { loginBtn.innerHTML = '<i class="ti ti-lock-open"></i> Unlock Orto'; loginBtn.disabled = false; }
 
@@ -6872,15 +6982,16 @@ print("Welcome to Orto!")
         const curHash = location.hash || '';
         const vMatch = curHash.match(/([#&]v=[A-Za-z0-9_-]+)/);
         const cleanHash = vMatch ? '#' + vMatch[1].replace(/^[#&]/, '') : '#';
+        const targetOrigin = (location.origin && location.origin !== 'null') ? location.origin : '*';
         try {
-          window.parent.postMessage({ __freenet_shell__: true, type: 'hash', hash: cleanHash }, '*');
+          window.parent.postMessage({ __freenet_shell__: true, type: 'hash', hash: cleanHash }, targetOrigin);
         } catch (_) {}
 
         // Strip ?viso=... and ?pk=... from top-level URL
         if (location.search.includes('pk=') || location.search.includes('viso=')) {
           try {
             const cleanOrigin = (location.origin && location.origin !== 'null') ? location.origin : `${location.protocol}//${location.host}`;
-            window.parent.postMessage({ __freenet_shell__: true, type: 'navigate', href: cleanOrigin + appUrl() + (cleanHash !== '#' ? cleanHash : '') }, '*');
+            window.parent.postMessage({ __freenet_shell__: true, type: 'navigate', href: cleanOrigin + appUrl() + (cleanHash !== '#' ? cleanHash : '') }, targetOrigin);
           } catch (_) {}
         }
       }
@@ -6894,9 +7005,10 @@ print("Welcome to Orto!")
       document.getElementById('login-screen')?.classList.remove('hidden');
       renderLoginMode();
 
-      showToast("Orto bloccato");
+      showToast("Orto locked");
     }
 
+    let _toastTimer = null;
     function showToast(message) {
       let toast = document.getElementById('toast-notification');
       if (!toast) {
@@ -6907,14 +7019,16 @@ print("Welcome to Orto!")
       }
       toast.innerHTML = `<i class="ti ti-circle-check" style="color:var(--bear-red);font-size:16px;"></i> ${escapeHtml(message)}`;
       toast.classList.add('show');
-      setTimeout(() => {
+      if (_toastTimer) clearTimeout(_toastTimer);
+      _toastTimer = setTimeout(() => {
         toast.classList.remove('show');
+        _toastTimer = null;
       }, 2800);
     }
 
     function escapeHtml(str) {
-      if (!str) return '';
-      return str
+      if (str === null || str === undefined) return '';
+      return String(str)
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
@@ -6923,7 +7037,9 @@ print("Welcome to Orto!")
     }
 
     function formatRelativeDate(timestamp) {
-      const diff = Date.now() - timestamp;
+      const ts = Number(timestamp);
+      if (!timestamp || !Number.isFinite(ts)) return '';
+      const diff = Date.now() - ts;
       const mins = Math.floor(diff / 60000);
       if (mins < 1) return 'Just now';
       if (mins < 60) return `${mins}m ago`;
@@ -6933,7 +7049,7 @@ print("Welcome to Orto!")
       if (days === 1) return 'Yesterday';
       if (days < 7) return `${days}d ago`;
 
-      return new Date(timestamp).toLocaleDateString(navigator.language || 'en-US', {
+      return new Date(ts).toLocaleDateString(navigator.language || 'en-US', {
         month: 'short',
         day: 'numeric'
       });
@@ -6941,22 +7057,30 @@ print("Welcome to Orto!")
 
     // Keyboard shortcuts
     document.addEventListener('keydown', (e) => {
+      if (!isAuthenticated) return;
       const isCmdOrCtrl = e.metaKey || e.ctrlKey;
-      if (isCmdOrCtrl && e.key.toLowerCase() === 'n') {
-        e.preventDefault();
-        createNewNote();
-      } else if (isCmdOrCtrl && e.key.toLowerCase() === 'e') {
-        e.preventDefault();
-        toggleEditViewMode();
-      } else if (isCmdOrCtrl && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        toggleSearchInput();
-      } else if (isCmdOrCtrl && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        saveActiveNote(false);
-      } else if (isCmdOrCtrl && e.key === '\\') {
+      if (!isCmdOrCtrl) return;
+      const k = e.key.toLowerCase();
+      if (k === '\\') {
         e.preventDefault();
         toggleSidebar();
+        return;
+      }
+      if (document.querySelector('.cal-modal-bg, .public-blog-overlay')) return;
+      const inNotes = !calMode && !blogMode && !bmMode && !tasksMode && !projectsMode && !filesMode && !contactsMode && !secretsMode && !feedsMode && !mediaMode && !gardenOpen();
+      if (!inNotes) return;
+      if (k === 'n') {
+        e.preventDefault();
+        createNewNote();
+      } else if (k === 'e') {
+        e.preventDefault();
+        toggleEditViewMode();
+      } else if (k === 'f') {
+        e.preventDefault();
+        toggleSearchInput();
+      } else if (k === 's') {
+        e.preventDefault();
+        saveActiveNote(false);
       }
     });
 
@@ -7006,6 +7130,18 @@ print("Welcome to Orto!")
     const fmtTime = (ms) => new Date(ms).toLocaleTimeString(navigator.language || 'en-US', { hour: '2-digit', minute: '2-digit' });
     const weekStart = (d) => addDays(sod(d), -((sod(d).getDay() + 6) % 7)); // Monday first
 
+    let _calRenderTimer = null;
+    function scheduleCalSyncRender() {
+      if (_calRenderTimer) return;
+      _calRenderTimer = setTimeout(() => {
+        _calRenderTimer = null;
+        document.getElementById('count-calendar').textContent = Object.values(calEvents).filter(e => !e.trash).length;
+        if (calMode) renderCalendar();
+        if (gardenOpen()) renderGarden();
+        renderNoteEvents();
+      }, 60);
+    }
+
     async function loadCalendar() {
       const cached = await calCache.load();
       if (Object.keys(cached).length) {
@@ -7025,16 +7161,13 @@ print("Welcome to Orto!")
           calEvents[soul] = ev;
           calCache.set(soul, ev.data || JSON.stringify(ev), ev);
         }
-        document.getElementById('count-calendar').textContent = Object.values(calEvents).filter(e => !e.trash).length;
-        if (calMode) renderCalendar();
-        if (gardenOpen()) renderGarden();
-        renderNoteEvents();
+        scheduleCalSyncRender();
         triggerRender();
-      });
+      }, calCache.fresh);
     }
 
     function openCalendar() {
-      closeBlog(); closeBookmarks(); closeFiles(); closeContacts(); closeSecrets(); closeFeeds(); closeGarden(); closeMedia(); closeTasks();
+      closeAllViews();
       calMode = true;
       document.body.classList.add('cal-mode');
       document.querySelectorAll('.sidebar-nav .nav-item').forEach(el => el.classList.remove('active'));
@@ -7057,27 +7190,34 @@ print("Welcome to Orto!")
 
     // events touching a given day, sorted
     function eventsOn(day) {
-      const lo = sod(day).getTime(), hi = lo + DAY_MS;
+      const lo = sod(day).getTime(), hi = sod(addDays(day, 1)).getTime();
       return Object.entries(calEvents)
         .map(([soul, ev]) => ({ soul, ...ev }))
-        .filter(ev => !ev.trash && ev.start < hi && Math.max(ev.end ?? ev.start, ev.start + 1) > lo)
+        .filter(ev => {
+          if (ev.trash) return false;
+          const end = ev.allDay ? (sod(ev.end ?? ev.start).getTime() + DAY_MS) : Math.max(ev.end ?? ev.start, ev.start + 1);
+          return ev.start < hi && end > lo;
+        })
         .sort((a, b) => (b.allDay - a.allDay) || a.start - b.start);
     }
 
-    const chip = (ev) => `<span class="cal-chip" style="--ev:${ev.color || CAL_COLORS[0]}" data-soul="${escapeHtml(ev.soul)}" onclick="event.stopPropagation();calEditEvent(this.dataset.soul)" title="${escapeHtml(ev.title)}">${ev.allDay ? '' : fmtTime(ev.start) + ' '}${escapeHtml(ev.title)}</span>`;
+    const chip = (ev) => `<span class="cal-chip" style="--ev:${safeColor(ev.color, CAL_COLORS[0])}" data-soul="${escapeHtml(ev.soul)}" onclick="event.stopPropagation();calEditEvent(this.dataset.soul)" title="${escapeHtml(ev.title)}">${ev.allDay ? '' : fmtTime(ev.start) + ' '}${escapeHtml(ev.title)}</span>`;
 
-    // Pre-index active events per day for [start, start + numDays) in one pass over calEvents
+    // Pre-index active events per day for [start, start + numDays) in one pass over calEvents (DST-safe day boundaries)
     function indexCalDays(start, numDays) {
-      const t0 = sod(start).getTime(), tEnd = t0 + numDays * DAY_MS;
+      const dayStarts = Array.from({ length: numDays + 1 }, (_, i) => sod(addDays(start, i)).getTime());
+      const t0 = dayStarts[0], tEnd = dayStarts[numDays];
       const buckets = Array.from({ length: numDays }, () => []);
       for (const [soul, ev] of Object.entries(calEvents)) {
         if (!ev || ev.trash) continue;
-        const end = Math.max(ev.end ?? ev.start, ev.start + 1);
+        const end = ev.allDay
+          ? (sod(ev.end ?? ev.start).getTime() + DAY_MS)
+          : Math.max(ev.end ?? ev.start, ev.start + 1);
         if (ev.start >= tEnd || end <= t0) continue;
         const item = { soul, ...ev };
-        const loIdx = Math.max(0, Math.floor((ev.start - t0) / DAY_MS));
-        const hiIdx = Math.min(numDays - 1, Math.floor((end - 1 - t0) / DAY_MS));
-        for (let i = loIdx; i <= hiIdx; i++) buckets[i].push(item);
+        for (let i = 0; i < numDays; i++) {
+          if (ev.start < dayStarts[i + 1] && end > dayStarts[i]) buckets[i].push(item);
+        }
       }
       for (const list of buckets) list.sort((a, b) => (b.allDay - a.allDay) || a.start - b.start);
       return buckets;
@@ -7110,7 +7250,7 @@ print("Welcome to Orto!")
         const buckets = indexCalDays(start, n);
         title = n === 1 ? start.toLocaleDateString(loc, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
           : start.toLocaleDateString(loc, { day: 'numeric', month: 'short' }) + ' – ' + days[6].toLocaleDateString(loc, { day: 'numeric', month: 'short', year: 'numeric' });
-        const spansDays = (ev) => ev.allDay || sod(ev.start).getTime() !== sod(Math.max(ev.end ?? ev.start, ev.start) - 1).getTime();
+        const spansDays = (ev) => ev.allDay || sod(ev.start).getTime() !== sod(Math.max(ev.end ?? ev.start, ev.start + 1) - 1).getTime();
         html = `<div class="cal-time" style="--cols:${n}"><div class="cal-time-head" style="grid-column:1/-1;display:grid;grid-template-columns:52px repeat(${n},1fr)">
           <div></div>${days.map(d => `<div class="cal-hcell ${dayKey(d) === todayKey ? 'cal-today' : ''}" onclick="calNewEvent('${dayKey(d)}')">${d.toLocaleDateString(loc, { weekday: 'short' })} <b>${d.getDate()}</b></div>`).join('')}
           <div style="font-size:10px;color:var(--text-muted);padding:4px;text-align:right">all-day</div>${days.map((_, idx) => `<div class="cal-allday">${buckets[idx].filter(spansDays).map(chip).join('')}</div>`).join('')}</div>
@@ -7123,7 +7263,7 @@ print("Welcome to Orto!")
           const t0 = sod(d).getTime();
           html += `<div class="cal-col" data-day="${dayKey(d)}" onclick="calColClick(event,'${dayKey(d)}')">${evs.map(e => {
             const top = (e.start - t0) / 3600000 * 48, h = Math.max(((e.end ?? e.start) - e.start) / 3600000 * 48, 18), w = 100 / lanes.length;
-            return `<div class="cal-ev" style="--ev:${e.color || CAL_COLORS[0]};top:${top}px;height:${h}px;left:${e.lane * w}%;width:${w}%" data-soul="${escapeHtml(e.soul)}" onclick="event.stopPropagation();calEditEvent(this.dataset.soul)"><b>${escapeHtml(e.title)}</b><small>${fmtTime(e.start)}</small></div>`;
+            return `<div class="cal-ev" style="--ev:${safeColor(e.color, CAL_COLORS[0])};top:${top}px;height:${h}px;left:${e.lane * w}%;width:${w}%" data-soul="${escapeHtml(e.soul)}" onclick="event.stopPropagation();calEditEvent(this.dataset.soul)"><b>${escapeHtml(e.title)}</b><small>${fmtTime(e.start)}</small></div>`;
           }).join('')}${dayKey(d) === todayKey ? `<div class="cal-now" style="top:${(Date.now() - t0) / 3600000 * 48}px"></div>` : ''}</div>`;
         }
         html += '</div>';
@@ -7158,7 +7298,7 @@ print("Welcome to Orto!")
       const options = Object.entries(localNotes).filter(([id, n]) => id !== 'new' && !n.trash && !linked.has(id)).sort((a, b) => (b[1].timestamp || 0) - (a[1].timestamp || 0)).slice(0, 300);
       box.innerHTML = `<div class="note-events">${evLinks.filter(l => l.kind === 'note').map(l => {
         const t = noteTitle(l.soul);
-        return `<span class="ev-chip" ${t ? `onclick="openLinkedNote('${escapeHtml(l.soul)}')"` : ''}><i class="ti ti-notes"></i>${escapeHtml(t || '(deleted note)')}<button class="ev-link-x" title="Unlink" onclick="event.stopPropagation();unlinkNoteFromModal('${escapeHtml(l.soul)}')">&times;</button></span>`;
+        return `<span class="ev-chip" data-soul="${escapeHtml(l.soul)}" ${t ? 'onclick="openLinkedNote(this.dataset.soul)"' : ''}><i class="ti ti-notes"></i>${escapeHtml(t || '(deleted note)')}<button class="ev-link-x" title="Unlink" data-soul="${escapeHtml(l.soul)}" onclick="event.stopPropagation();unlinkNoteFromModal(this.dataset.soul)">&times;</button></span>`;
       }).join('')}</div>
         <div class="row"><select id="ev-note-pick" onchange="linkNoteFromModal()"><option value="">Link a note…</option>${options.map(([id, n]) => `<option value="${escapeHtml(id)}">${escapeHtml(n.title || 'Untitled Note')}</option>`).join('')}</select>
         <button class="cal-btn" style="flex:0 0 auto" onclick="linkNoteFromModal()">Link</button></div>`;
@@ -7175,7 +7315,7 @@ print("Welcome to Orto!")
         bg.querySelector('#linked-note-close').onclick = () => bg.remove();
         return;
       }
-      closeEventModal(); if (typeof closeTaskModal === 'function') closeTaskModal(); closeCalendar(); if (typeof closeProjects === 'function') closeProjects(); closeBlog(); closeBookmarks(); closeFiles(); closeContacts(); closeSecrets(); closeFeeds(); closeGarden(); closeMedia(); if (typeof closeTasks === 'function') closeTasks(); if (typeof setFilter === 'function') setFilter('all'); selectNote(soul);
+      closeEventModal(); if (typeof closeTaskModal === 'function') closeTaskModal(); closeAllViews(); if (typeof setFilter === 'function') setFilter('all'); selectNote(soul);
     }
     // events, project membership & tasks linked to the open note, shown under its title; click one to open it
     function renderNoteEvents() {
@@ -7186,15 +7326,15 @@ print("Welcome to Orto!")
       if (selectedNoteId && selectedNoteId !== 'new' && activeNote && !activeNote.trash && typeof projects !== 'undefined') {
         const p = activeNote.projectId && projects[activeNote.projectId] && !projects[activeNote.projectId].trash ? projects[activeNote.projectId] : null;
         if (p) {
-          projHtml = `<span class="proj-chip" style="--proj-color:${escapeHtml(p.color || '#c4532f')}" onclick="openProjects('${escapeHtml(activeNote.projectId)}')" title="Open project"><span class="proj-dot"></span>${escapeHtml(p.name)}</span>`;
+          projHtml = `<span class="proj-chip" style="--proj-color:${safeColor(p.color)}" data-id="${escapeHtml(activeNote.projectId)}" onclick="openProjects(this.dataset.id)" title="Open project"><span class="proj-dot"></span>${escapeHtml(p.name)}</span>`;
         } else if (Object.values(projects).some(x => x && !x.trash)) {
           projHtml = `<span class="proj-chip add" onclick="assignProjectForActiveNote()" title="Assign note to a project"><i class="ti ti-folder-plus"></i>Project</span>`;
         }
       }
       const evs = selectedNoteId && selectedNoteId !== 'new' ? eventsForNote(selectedNoteId).map(e =>
-        `<span class="ev-chip" onclick="calEditEvent('${escapeHtml(e.soul)}')" title="Open event"><i class="ti ti-calendar-event"></i>${escapeHtml(new Date(e.start).toLocaleDateString(loc, { day: 'numeric', month: 'short' }))}${e.allDay ? '' : ' ' + escapeHtml(fmtTime(e.start))} · ${escapeHtml(e.title)}</span>`).join('') : '';
+        `<span class="ev-chip" data-soul="${escapeHtml(e.soul)}" onclick="calEditEvent(this.dataset.soul)" title="Open event"><i class="ti ti-calendar-event"></i>${escapeHtml(new Date(e.start).toLocaleDateString(loc, { day: 'numeric', month: 'short' }))}${e.allDay ? '' : ' ' + escapeHtml(fmtTime(e.start))} · ${escapeHtml(e.title)}</span>`).join('') : '';
       const tsks = (selectedNoteId && selectedNoteId !== 'new' && typeof tasksForNote === 'function') ? tasksForNote(selectedNoteId).map(t =>
-        `<span class="tsk-chip ${(t.status === 'done' || t.column === 'done') ? 'done' : ''}" onclick="taskEdit('${escapeHtml(t.soul)}')" title="Open task"><i class="ti ${(t.status === 'done' || t.column === 'done') ? 'ti-circle-check' : 'ti-circle'}"></i>${escapeHtml(t.title)}</span>`).join('') : '';
+        `<span class="tsk-chip ${(t.status === 'done' || t.column === 'done') ? 'done' : ''}" data-soul="${escapeHtml(t.soul)}" onclick="taskEdit(this.dataset.soul)" title="Open task"><i class="ti ${(t.status === 'done' || t.column === 'done') ? 'ti-circle-check' : 'ti-circle'}"></i>${escapeHtml(t.title)}</span>`).join('') : '';
       box.innerHTML = projHtml + evs + tsks;
     }
     // "Add to calendar" on the open note: new event titled after it, already linked
@@ -7232,7 +7372,7 @@ print("Welcome to Orto!")
       $('ev-colors').onclick = (e) => { if (e.target.dataset.c) { [...$('ev-colors').children].forEach(c => c.classList.toggle('sel', c === e.target)); } };
       $('ev-allday').onchange = (e) => {
         const all = e.target.checked;
-        ['ev-start', 'ev-end'].forEach(id => { const el = $(id), ms = new Date(el.value).getTime(); el.type = all ? 'date' : 'datetime-local'; el.value = toInput(Number.isNaN(ms) ? ev.start : ms, all); });
+        ['ev-start', 'ev-end'].forEach(id => { const el = $(id), ms = new Date(el.value + (el.type === 'date' ? 'T00:00' : '')).getTime(); el.type = all ? 'date' : 'datetime-local'; el.value = toInput(Number.isNaN(ms) ? ev.start : ms, all); });
       };
       $('ev-cancel').onclick = closeEventModal;
       if ($('ev-res')) $('ev-res').onclick = () => { restoreCalEvent(ev.soul); closeEventModal(); };
@@ -7336,7 +7476,7 @@ print("Welcome to Orto!")
       });
     }
     function openBlog() {
-      closeCalendar(); closeBookmarks(); closeFiles(); closeContacts(); closeSecrets(); closeFeeds(); closeGarden(); closeMedia(); closeTasks();
+      closeAllViews();
       blogMode = true;
       document.body.classList.add('blog-mode');
       document.querySelectorAll('.sidebar-nav .nav-item').forEach(el => el.classList.remove('active'));
@@ -7359,13 +7499,14 @@ print("Welcome to Orto!")
           };
         }
       } else {
+        const encUser = encodeURIComponent(os?.username || pair?.pub || '');
         if (rssWrap) rssWrap.style.display = '';
         if (rssLink) {
-          rssLink.href = (serverUrl || location.origin) + '/blog/' + (os?.username || pair?.pub || '') + '/feed.xml';
+          rssLink.href = (serverUrl || location.origin) + '/blog/' + encUser + '/feed.xml';
         }
         if (openLink) {
           openLink.textContent = 'Open public page ↗';
-          openLink.href = (serverUrl || location.origin) + '/blog/' + (os?.username || pair?.pub || '');
+          openLink.href = (serverUrl || location.origin) + '/blog/' + encUser;
           openLink.onclick = null;
         }
       }
@@ -7394,16 +7535,18 @@ print("Welcome to Orto!")
           </div>
           <article class="markdown-rendered-view">
             <h1>${escapeHtml(cur.title)}</h1>
-            ${window.marked ? DOMPurify.sanitize(window.marked.parse(cur.content || '')) : escapeHtml(cur.content || '').replace(/\n/g, '<br>')}
+            ${window.marked && window.DOMPurify ? DOMPurify.sanitize(window.marked.parse(cur.content || '')) : escapeHtml(cur.content || '').replace(/\n/g, '<br>')}
           </article>`
         : '';
     }
     const blogName = () => Object.values(blogPosts)[0]?.authorAlias || os.username;
     async function blogRename() {
+      const list = Object.values(blogPosts);
+      if (!list.length) return showToast('Publish a post first');
       const name = (prompt('Blog name (shown on your public posts):', blogName()) || '').trim();
       if (!name || name === blogName()) return;
       try { // the name lives inside each post, so republish them all with it
-        for (const p of Object.values(blogPosts)) await os.publishBlogPost({ title: p.title, content: p.content, tags: p.tags, id: p.id, createdAt: p.createdAt, authorAlias: name });
+        for (const p of list) await os.publishBlogPost({ title: p.title, content: p.content, tags: p.tags, id: p.id, createdAt: p.createdAt, authorAlias: name });
         showToast('Blog renamed');
       } catch (e) { showToast(e.message); }
     }
@@ -7453,7 +7596,7 @@ print("Welcome to Orto!")
     }
     async function blogDelete(id) {
       if (!confirm('Delete this post?')) return;
-      try { await os.deleteBlogPost(id); delete blogPosts[id]; renderBlog(); showToast('Post deleted'); } catch (e) { showToast(e.message); }
+      try { await os.deleteBlogPost(id); delete blogPosts[id]; document.getElementById('count-blog').textContent = Object.keys(blogPosts).length; renderBlog(); showToast('Post deleted'); } catch (e) { showToast(e.message); }
     }
     Object.assign(window, { openBlog, blogRename, blogSelect, blogEdit, blogDelete, blogPublicView, blogShareLink });
 
@@ -7464,60 +7607,13 @@ print("Welcome to Orto!")
     // so re-importing never duplicates.
     // ═══════════════════════════════════════════════════════════════
     const bookmarks = {};
-    let bmMode = false, bmFolder = null, bmQuery = [];
+    let bmMode = false, bmFolder = null, bmQuery = [], bmLimit = 200;
 
-    async function bmSoul(url) {
-      const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url));
-      return 'bm-' + [...new Uint8Array(h)].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
-    }
-    // Netscape bookmarks HTML (Brave/Chrome/Firefox export); http(s) only. Mirrors Orto parseBookmarksHtml.
-    function parseBookmarksHtml(html) {
-      const decode = (t) => t.replace(/<[^>]*>/g, '').replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[e]).trim();
-      const out = [], stack = [];
-      let pending = null;
-      const re = /<A\b([^>]*)>([\s\S]*?)<\/A>|<H3\b[^>]*>([\s\S]*?)<\/H3>|<(\/?)DL\b[^>]*>/gi;
-      for (let m; (m = re.exec(html));) {
-        if (m[3] !== undefined) pending = decode(m[3]);
-        else if (m[4] !== undefined) { if (m[4]) stack.pop(); else { stack.push(pending); pending = null; } }
-        else {
-          const href = /\bHREF="([^"]*)"/i.exec(m[1]), url = href && decode(href[1]);
-          if (!url || !/^https?:\/\//i.test(url)) continue;
-          const added = /\bADD_DATE="(\d+)"/i.exec(m[1]), tags = /\bTAGS="([^"]*)"/i.exec(m[1]);
-          out.push({ url, title: decode(m[2]) || url, folder: stack.filter(Boolean).join('/'), addedAt: added ? Number(added[1]) * 1000 : Date.now(), tags: tags ? decode(tags[1]).split(',').map(t => t.trim()).filter(Boolean) : [] });
-        }
-      }
-      return out;
-    }
-
-    // Netscape bookmarks HTML that Brave/Chrome/Firefox import; mirrors Orto bookmarksToHtml.
-    function bookmarksToHtml(list) {
-      const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-      const root = { dirs: new Map(), items: [] };
-      for (const b of list) {
-        let node = root;
-        for (const part of (b.folder || '').split('/').filter(Boolean)) {
-          if (!node.dirs.has(part)) node.dirs.set(part, { dirs: new Map(), items: [] });
-          node = node.dirs.get(part);
-        }
-        node.items.push(b);
-      }
-      const block = (node, pad) => [
-        ...Array.from(node.dirs).sort(([a], [b]) => a.localeCompare(b)).flatMap(([name, d]) =>
-          [`${pad}<DT><H3>${esc(name)}</H3>`, `${pad}<DL><p>`, ...block(d, pad + '    '), `${pad}</DL><p>`]),
-        ...node.items.sort((a, b) => a.addedAt - b.addedAt).map(b =>
-          `${pad}<DT><A HREF="${esc(b.url)}" ADD_DATE="${Math.floor((b.addedAt || Date.now()) / 1000)}"${(b.tags || []).length ? ` TAGS="${esc(b.tags.join(','))}"` : ''}>${esc(b.title || b.url)}</A>`)
-      ];
-      return ['<!DOCTYPE NETSCAPE-Bookmark-file-1>', '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">', '<TITLE>Bookmarks</TITLE>', '<H1>Bookmarks</H1>', '<DL><p>', ...block(root, '    '), '</DL><p>', ''].join('\n');
-    }
     // exports the selected folder (and everything below it), or everything when "All" is selected
     function bmExport() {
-      const list = Object.values(bookmarks).filter(b => bmFolder === null || (b.folder || '') === bmFolder || (b.folder || '').startsWith(bmFolder + '/'));
+      const list = Object.values(bookmarks).filter(b => !b.trash && (bmFolder === null || (b.folder || '') === bmFolder || (b.folder || '').startsWith(bmFolder + '/')));
       if (!list.length) return showToast('Nothing to export');
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([bookmarksToHtml(list.map(b => ({ ...b })))], { type: 'text/html' }));
-      a.download = 'bookmarks' + (bmFolder ? '-' + bmFolder.replace(/[^\w.-]+/g, '_') : '') + '.html';
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      download(new Blob([bookmarksToHtml(list.map(b => ({ ...b })))], { type: 'text/html' }), 'bookmarks' + (bmFolder ? '-' + bmFolder.replace(/[^\w.-]+/g, '_') : '') + '.html');
       showToast('Exported ' + list.length + ' bookmarks');
     }
 
@@ -7527,7 +7623,7 @@ print("Welcome to Orto!")
       const cached = await bmCache.load();
       if (Object.keys(cached).length) {
         Object.assign(bookmarks, cached);
-        document.getElementById('count-bookmarks').textContent = Object.keys(bookmarks).length;
+        document.getElementById('count-bookmarks').textContent = Object.values(bookmarks).filter(b => !b.trash).length;
         if (bmMode) bmScheduleRender();
         syncBump();
       }
@@ -7553,7 +7649,7 @@ print("Welcome to Orto!")
     function bmScheduleRender() { clearTimeout(bmTimer); bmTimer = setTimeout(renderBookmarks, 150); }
 
     function openBookmarks() {
-      closeCalendar(); closeBlog(); closeTasks(); closeFiles(); closeContacts(); closeSecrets(); closeFeeds(); closeGarden(); closeMedia();
+      closeAllViews();
       bmMode = true;
       document.body.classList.add('bm-mode');
       document.querySelectorAll('.sidebar-nav .nav-item').forEach(el => el.classList.remove('active'));
@@ -7568,10 +7664,12 @@ print("Welcome to Orto!")
     }
     const bmSearch = (v) => {
       bmQuery = v.toLowerCase().split(/\s+/).filter(Boolean);
+      bmLimit = 200;
       clearTimeout(bmSearchTimer);
       bmSearchTimer = setTimeout(renderBookmarks, 150);
     };
-    const bmPickFolder = (f) => { bmFolder = f; renderBookmarks(); };
+    const bmPickFolder = (f) => { bmFolder = f; bmLimit = 200; renderBookmarks(); };
+    const bmShowMore = () => { bmLimit += 200; renderBookmarks(); };
 
     function renderBookmarks() {
       const all = Object.entries(bookmarks).map(([soul, b]) => ({ soul, ...b })).filter(b => !b.trash);
@@ -7588,22 +7686,29 @@ print("Welcome to Orto!")
         .filter(b => bmFolder === null || (b.folder || '') === bmFolder || (b.folder || '').startsWith(bmFolder + '/'))
         .filter(b => { const hay = [b.title, b.url, b.folder, ...(b.tags || [])].join(' ').toLowerCase(); return bmQuery.every(w => hay.includes(w)); })
         .sort((a, b) => b.addedAt - a.addedAt);
-      document.getElementById('bm-items').innerHTML = shown.length ? shown.map(b => {
+      const slice = shown.slice(0, bmLimit);
+      const moreBtn = shown.length > slice.length ? `<div class="blog-empty"><button class="cal-btn" onclick="bmShowMore()">Show more (${shown.length - slice.length} remaining)</button></div>` : '';
+      document.getElementById('bm-items').innerHTML = slice.length ? slice.map(b => {
         let host = ''; try { host = new URL(b.url).hostname; } catch (_) { }
         const href = safeHttpUrl(b.url) || '#';
         return `<div class="bm-item"><a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"><b>${escapeHtml(b.title)}</b><small>${escapeHtml(host)}${b.folder ? ' · ' + escapeHtml(b.folder) : ''}${(b.tags || []).length ? ' · #' + (b.tags || []).map(escapeHtml).join(' #') : ''}</small></a>
           <button class="bm-del" title="Edit" data-soul="${escapeHtml(b.soul)}" onclick="bmEdit(this.dataset.soul)"><i class="ti ti-pencil"></i></button>
           <button class="bm-del" title="Delete" data-soul="${escapeHtml(b.soul)}" onclick="bmDelete(this.dataset.soul)"><i class="ti ti-trash"></i></button></div>`;
-      }).join('') : bmQuery.length ? '<div class="blog-empty">No bookmarks match.</div>' : '<div class="blog-empty">No bookmarks yet.<br>Use Import to load a Brave/Chrome/Firefox export (Bookmarks → Export), or Add.</div>';
+      }).join('') + moreBtn : bmQuery.length ? '<div class="blog-empty">No bookmarks match.</div>' : '<div class="blog-empty">No bookmarks yet.<br>Use Import to load a Brave/Chrome/Firefox export (Bookmarks → Export), or Add.</div>';
     }
 
-    // resolves null on success, { err } on failure
+    // persists to server/vault first, then updates in-memory map + cache; resolves null on success, { err } on failure
     async function bmSave(b) {
-      const soul = await bmSoul(b.url);
+      const soul = await bookmarkSoul(b.url);
       const rec = { url: b.url, title: b.title || b.url, folder: b.folder || '', tags: b.tags || [], addedAt: b.addedAt || Date.now(), trash: !!b.trash };
-      bookmarks[soul] = rec;
-      bmCache.set(soul, rec.url, rec);
-      return os.put('bookmarks', soul, rec).then(() => null, (e) => ({ err: e.message }));
+      try {
+        await os.put('bookmarks', soul, rec);
+        bookmarks[soul] = rec;
+        bmCache.set(soul, rec.url, rec);
+        return null;
+      } catch (e) {
+        return { err: e.message };
+      }
     }
     // thousands of bookmarks: encrypt and write 100 at a time instead of all at once
     async function bmSaveMany(list, label) {
@@ -7630,32 +7735,28 @@ print("Welcome to Orto!")
       const url = (prompt('URL (https://…)') || '').trim();
       if (!/^https?:\/\//i.test(url)) return url && showToast('URL must start with http(s)://');
       const title = (prompt('Title (optional)') || '').trim();
-      await bmSave({ url, title, folder: bmFolder || '' });
+      const res = await bmSave({ url, title, folder: bmFolder || '' });
+      if (res?.err) return showToast('Save failed: ' + res.err);
       renderBookmarks(); triggerRender(); showToast('Bookmark encrypted & saved');
     }
     function bmEdit(soul) {
       const b = bookmarks[soul]; if (!b) return;
-      document.getElementById('cal-modal-bg')?.remove();
       const folders = [...new Set(Object.values(bookmarks).map(x => x.folder).filter(Boolean))].sort();
-      const bg = document.createElement('div');
-      bg.className = 'cal-modal-bg'; bg.id = 'cal-modal-bg';
-      bg.onclick = (e) => { if (e.target === bg) bg.remove(); };
-      bg.innerHTML = `<div class="cal-modal">
-        <label>Title<input type="text" id="bm-e-title" value="${escapeHtml(b.title)}"></label>
+      const bg = modal(`<label>Title<input type="text" id="bm-e-title" value="${escapeHtml(b.title)}"></label>
         <label>URL<input type="text" value="${escapeHtml(b.url)}" disabled></label>
         <label>Folder (e.g. Dev/Tools)<input type="text" id="bm-e-folder" list="bm-folder-list" value="${escapeHtml(b.folder || '')}"></label>
         <datalist id="bm-folder-list">${folders.map(f => `<option value="${escapeHtml(f)}">`).join('')}</datalist>
         <label>Tags (comma separated)<input type="text" id="bm-e-tags" value="${escapeHtml((b.tags || []).join(', '))}"></label>
         <button class="cal-btn hidden" id="bm-e-suggest" type="button" style="align-self:flex-start"><i class="ti ti-tags"></i> Suggest tags</button>
-        <div class="cal-actions">${b.trash ? '<button class="cal-btn" id="bm-e-res" type="button" style="margin-right:auto"><i class="ti ti-rotate-clockwise"></i> Restore</button>' : ''}<button class="cal-btn" id="bm-e-cancel">Cancel</button><button class="cal-btn primary" id="bm-e-save">Save</button></div></div>`;
-      document.body.appendChild(bg);
+        <div class="cal-actions">${b.trash ? '<button class="cal-btn" id="bm-e-res" type="button" style="margin-right:auto"><i class="ti ti-rotate-clockwise"></i> Restore</button>' : ''}<button class="cal-btn" id="bm-e-cancel">Cancel</button><button class="cal-btn primary" id="bm-e-save">Save</button></div>`);
       document.getElementById('bm-e-cancel').onclick = () => bg.remove();
       if (document.getElementById('bm-e-res')) document.getElementById('bm-e-res').onclick = async () => { await bmRestore(soul); bg.remove(); };
-      aiMod().then(ai => { if (ai.aiEnabled()) document.getElementById('bm-e-suggest')?.classList.remove('hidden'); });
+      aiMod().then(ai => { if (ai.aiEnabled()) document.getElementById('bm-e-suggest')?.classList.remove('hidden'); }).catch(() => {});
       document.getElementById('bm-e-suggest').onclick = () => suggestTagsForBookmark(document.getElementById('bm-e-tags'), document.getElementById('bm-e-title').value, b.url);
       document.getElementById('bm-e-save').onclick = async () => {
         const v = (id) => document.getElementById(id).value.trim();
-        await bmSave({ ...b, title: v('bm-e-title') || b.url, folder: v('bm-e-folder').replace(/^\/+|\/+$/g, ''), tags: v('bm-e-tags').split(',').map(t => t.trim().replace(/^#/, '')).filter(Boolean) });
+        const res = await bmSave({ ...b, title: v('bm-e-title') || b.url, folder: v('bm-e-folder').replace(/^\/+|\/+$/g, ''), tags: v('bm-e-tags').split(',').map(t => t.trim().replace(/^#/, '')).filter(Boolean) });
+        if (res?.err) return showToast('Update failed: ' + res.err);
         bg.remove(); renderBookmarks(); triggerRender(); showToast('Bookmark updated');
       };
       document.getElementById('bm-e-title').focus();
@@ -7663,7 +7764,9 @@ print("Welcome to Orto!")
     // rename (or merge into) a folder and everything below it
     async function bmRenameFolder() {
       const from = bmFolder; if (!from) return;
-      const to = (prompt('New name for "' + from + '" (use / for sub-folders, empty = unfiled)', from) || '').trim().replace(/^\/+|\/+$/g, '');
+      const raw = prompt('New name for "' + from + '" (use / for sub-folders, empty = unfiled)', from);
+      if (raw === null) return;
+      const to = raw.trim().replace(/^\/+|\/+$/g, '');
       if (to === from) return;
       const hit = Object.values(bookmarks).filter(b => b.folder === from || (b.folder || '').startsWith(from + '/'));
       const failed = await bmSaveMany(hit.map(b => ({ ...b, folder: to + b.folder.slice(from.length) })).map(b => ({ ...b, folder: b.folder.replace(/^\/+/, '') })), 'Moving');
@@ -7678,12 +7781,9 @@ print("Welcome to Orto!")
       let failed = 0;
       for (let i = 0; i < hit.length; i += 100) {
         await Promise.all(hit.slice(i, i + 100).map(async (soul) => {
-          try {
-            const b = bookmarks[soul];
-            b.trash = true;
-            await bmSave(b);
-            bmCache.set(soul, b.title || b.url, b);
-          } catch (_) { failed++; }
+          const b = bookmarks[soul];
+          const res = await bmSave({ ...b, trash: true });
+          if (res?.err) failed++;
         }));
         if (hit.length > 100) showToast('Moving ' + Math.min(i + 100, hit.length) + '/' + hit.length + '…');
       }
@@ -7700,32 +7800,22 @@ print("Welcome to Orto!")
         if (!confirm('Permanently delete this bookmark? This cannot be undone.')) return;
         return bmDeleteForever(soul);
       }
-      try {
-        await bmSave({ ...b, trash: true });
-        b.trash = true;
-        bmCache.set(soul, b.title || b.url, b);
-        document.getElementById('count-bookmarks').textContent = Object.values(bookmarks).filter(x => !x.trash).length;
-        renderBookmarks();
-        triggerRender();
-        showToast('Bookmark moved to Trash');
-      } catch (err) {
-        showToast('Delete failed: ' + err.message);
-      }
+      const res = await bmSave({ ...b, trash: true });
+      if (res?.err) return showToast('Delete failed: ' + res.err);
+      document.getElementById('count-bookmarks').textContent = Object.values(bookmarks).filter(x => !x.trash).length;
+      renderBookmarks();
+      triggerRender();
+      showToast('Bookmark moved to Trash');
     }
     async function bmRestore(soul) {
       const b = bookmarks[soul];
       if (!b) return;
-      try {
-        await bmSave({ ...b, trash: false });
-        b.trash = false;
-        bmCache.set(soul, b.title || b.url, b);
-        document.getElementById('count-bookmarks').textContent = Object.values(bookmarks).filter(x => !x.trash).length;
-        renderBookmarks();
-        triggerRender();
-        showToast('Bookmark restored');
-      } catch (err) {
-        showToast('Restore failed: ' + err.message);
-      }
+      const res = await bmSave({ ...b, trash: false });
+      if (res?.err) return showToast('Restore failed: ' + res.err);
+      document.getElementById('count-bookmarks').textContent = Object.values(bookmarks).filter(x => !x.trash).length;
+      renderBookmarks();
+      triggerRender();
+      showToast('Bookmark restored');
     }
     async function bmDeleteForever(soul) {
       try {
@@ -7751,8 +7841,9 @@ print("Welcome to Orto!")
     const wire = (id, handlers) => document.getElementById(id).addEventListener('click', (e) => {
       const b = e.target.closest('[data-act]'); if (b && handlers[b.dataset.act]) handlers[b.dataset.act](b.dataset.soul);
     });
-    function openPane(mode, navId, render) {
-      closeCalendar(); closeBlog(); closeTasks(); closeBookmarks(); closeFiles(); closeContacts(); closeSecrets(); closeFeeds(); closeGarden(); closeMedia();
+    function openPane(mode, navId, render, beforeRender = null) {
+      closeAllViews();
+      if (beforeRender) beforeRender();
       document.body.classList.add(mode);
       document.querySelectorAll('.sidebar-nav .nav-item').forEach(el => el.classList.remove('active'));
       document.getElementById(navId).classList.add('active');
@@ -7770,16 +7861,24 @@ print("Welcome to Orto!")
     }
     const field = (id) => document.getElementById(id).value.trim();
 
+    let _ctRenderTimer = null;
+    function scheduleContactsRender() {
+      if (_ctRenderTimer) return;
+      _ctRenderTimer = setTimeout(() => {
+        _ctRenderTimer = null;
+        document.getElementById('count-contacts').textContent = Object.values(contacts).filter(x => !x.trash).length;
+        if (contactsMode) renderContacts();
+      }, 60);
+    }
     function loadContacts() {
       os.onContact((c, soul, deleted) => {
         syncBump();
         if (deleted) delete contacts[soul]; else contacts[soul] = c;
-        document.getElementById('count-contacts').textContent = Object.values(contacts).filter(x => !x.trash).length;
-        if (contactsMode) renderContacts();
-        renderApp();
+        scheduleContactsRender();
+        triggerRender();
       });
     }
-    function openContacts() { openPane('contacts-mode', 'nav-contacts', renderContacts); contactsMode = true; }
+    function openContacts() { openPane('contacts-mode', 'nav-contacts', renderContacts, () => { contactsMode = true; }); }
     function closeContacts() {
       contactsMode = false;
       document.body.classList.remove('contacts-mode');
@@ -7790,7 +7889,7 @@ print("Welcome to Orto!")
       const shown = Object.values(contacts)
         .filter(c => !c.trash)
         .filter(c => { const hay = [c.name, c.org, c.notes, c.pub, ...(c.emails || []), ...(c.phones || []), ...(c.tags || [])].join(' ').toLowerCase(); return ctQuery.every(w => hay.includes(w)); })
-        .sort((a, b) => a.name.localeCompare(b.name));
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
       document.getElementById('ct-items').innerHTML = shown.length ? shown.map(c => `<div class="bm-item"><div style="flex:1;min-width:0"><b>${escapeHtml(c.name)}</b>
           <small>${[(c.emails || []).map(e => `<a href="mailto:${escapeHtml(e)}">${escapeHtml(e)}</a>`).join(', '), (c.phones || []).map(escapeHtml).join(', '), escapeHtml(c.org || '')].filter(Boolean).join(' · ')}${(c.tags || []).length ? ' · #' + c.tags.map(escapeHtml).join(' #') : ''}</small></div>
           ${actBtn('edit', c.soul, 'pencil', 'Edit')}${actBtn('del', c.soul, 'trash', 'Delete')}</div>`).join('')
@@ -7821,15 +7920,15 @@ print("Welcome to Orto!")
       const file = input.files[0]; input.value = '';
       if (!file) return;
       showToast('Encrypting contacts…');
-      const r = await os.importContactsVcf(await file.text());
-      showToast('Imported ' + r.imported + ' contacts' + (r.failed ? ' (' + r.failed + ' failed)' : ''));
+      try {
+        const r = await os.importContactsVcf(await file.text());
+        showToast('Imported ' + r.imported + ' contacts' + (r.failed ? ' (' + r.failed + ' failed)' : ''));
+      } catch (e) { showToast(e.message); }
     }
     function ctExport() {
-      const list = Object.values(contacts).filter(c => !c.trash).sort((a, b) => a.name.localeCompare(b.name));
+      const list = Object.values(contacts).filter(c => !c.trash).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
       if (!list.length) return showToast('No contacts to export');
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([contactsToVcf(list)], { type: 'text/vcard' }));
-      a.download = 'contacts.vcf'; a.click(); URL.revokeObjectURL(a.href);
+      download(new Blob([contactsToVcf(list)], { type: 'text/vcard' }), 'contacts.vcf');
     }
     async function ctDelete(soul) {
       const c = contacts[soul];
@@ -7871,9 +7970,10 @@ print("Welcome to Orto!")
       try {
         await os.deleteContact(soul);
         delete contacts[soul];
+        document.getElementById('count-contacts').textContent = Object.values(contacts).filter(x => !x.trash).length;
         showToast('Contact deleted forever');
         renderContacts();
-        renderApp();
+        triggerRender();
       } catch (e) { showToast(e.message); }
     }
     wire('ct-items', {
@@ -7881,16 +7981,24 @@ print("Welcome to Orto!")
       del: ctDelete
     });
 
+    let _secRenderTimer = null;
+    function scheduleSecretsRender() {
+      if (_secRenderTimer) return;
+      _secRenderTimer = setTimeout(() => {
+        _secRenderTimer = null;
+        document.getElementById('count-secrets').textContent = Object.values(secrets).filter(s => !s.trash).length;
+        if (secretsMode) renderSecrets();
+      }, 60);
+    }
     function loadSecrets() {
       os.onSecret((x, soul, deleted) => {
         syncBump();
         if (deleted) delete secrets[soul]; else secrets[soul] = x;
-        document.getElementById('count-secrets').textContent = Object.values(secrets).filter(s => !s.trash).length;
-        if (secretsMode) renderSecrets();
-        renderApp();
+        scheduleSecretsRender();
+        triggerRender();
       });
     }
-    function openSecrets() { openPane('secrets-mode', 'nav-secrets', renderSecrets); secretsMode = true; }
+    function openSecrets() { openPane('secrets-mode', 'nav-secrets', renderSecrets, () => { secretsMode = true; }); }
     function closeSecrets() {
       secretsMode = false; secShown.clear();
       document.body.classList.remove('secrets-mode');
@@ -7903,7 +8011,7 @@ print("Welcome to Orto!")
         .filter(x => !x.trash)
         .filter(x => !secKindFilter || x.kind === secKindFilter)
         .filter(x => { const hay = [x.name, x.username, x.url, x.notes, ...(x.tags || [])].join(' ').toLowerCase(); return secQuery.every(w => hay.includes(w)); })
-        .sort((a, b) => a.name.localeCompare(b.name));
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
       const icon = { password: 'key', api: 'code', note: 'note' };
       document.getElementById('sec-items').innerHTML = shown.length ? shown.map(x => {
         const isShown = secShown.has(x.soul);
@@ -7997,9 +8105,10 @@ print("Welcome to Orto!")
         await os.deleteSecret(soul);
         delete secrets[soul];
         secShown.delete(soul);
+        document.getElementById('count-secrets').textContent = Object.values(secrets).filter(s => !s.trash).length;
         showToast('Secret deleted forever');
         renderSecrets();
-        renderApp();
+        triggerRender();
       } catch (e) { showToast(e.message); }
     }
     wire('sec-items', {
@@ -8024,7 +8133,7 @@ print("Welcome to Orto!")
     function fromBase58(str) {
       let n = 0n;
       for (const c of str) { const i = B58.indexOf(c); if (i < 0) throw new Error('bad key'); n = n * 58n + BigInt(i); }
-      let h = n.toString(16); if (h.length % 2) h = '0' + h;
+      let h = n === 0n ? '' : n.toString(16); if (h.length % 2) h = '0' + h;
       return '00'.repeat(str.length - str.replace(/^1+/, '').length) + h;
     }
     function radicaOwner() {
@@ -8067,7 +8176,7 @@ print("Welcome to Orto!")
     }
     function radicaRender() {
       const list = document.getElementById('feeds-list'), box = document.getElementById('feeds-items');
-      const open = `<a class="cal-btn" href="${location.origin}${window.FreenetRadica?.RADICA_PATH || ''}" target="_blank" rel="noopener">Open Radica ↗</a>`;
+      const open = `<a class="cal-btn" href="${escapeHtml(visoOrigin() + (window.FreenetRadica?.RADICA_PATH || ''))}" target="_blank" rel="noopener">Open Radica ↗</a>`;
       if (!window.FreenetRadica) { list.replaceChildren(); box.innerHTML = '<div class="blog-empty">Radica needs the Freenet node.</div>'; return; }
       if (!radica.me) {
         list.replaceChildren();
@@ -8077,13 +8186,15 @@ print("Welcome to Orto!")
       }
       const follow = radica.following || [];
       if (radica.sel && !follow.includes(radica.sel)) radica.sel = null;
-      const row = (pk, label, n) => `<div class="bm-folder ${radica.sel === pk ? 'active' : ''}" onclick="radicaPick(${pk ? `'${pk}'` : 'null'})"><span>${escapeHtml(label)}</span><span>${n || ''}</span></div>`;
-      list.innerHTML = row(null, 'All', radica.posts.length) + follow.map((pk) => row(pk, radicaName(pk), radica.posts.filter((p) => p.author === pk).length)).join('');
+      const postCounts = new Map();
+      for (const p of radica.posts) postCounts.set(p.author, (postCounts.get(p.author) || 0) + 1);
+      const row = (pk, label, n) => `<div class="bm-folder ${radica.sel === pk ? 'active' : ''}" data-pk="${pk ? escapeHtml(pk) : ''}" onclick="radicaPick(this.dataset.pk || null)"><span>${escapeHtml(label)}</span><span>${n || ''}</span></div>`;
+      list.innerHTML = row(null, 'All', radica.posts.length) + follow.map((pk) => row(pk, radicaName(pk), postCounts.get(pk) || 0)).join('');
       const shown = radica.posts.filter((p) => (!radica.sel || p.author === radica.sel) && (!feedQuery || [p.caption, radicaName(p.author), p.location].join(' ').toLowerCase().includes(feedQuery)));
       const media = (u) => /^(data:image\/|https:)/.test(u || '') ? `<img src="${escapeHtml(u)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="max-width:100%;max-height:420px;border-radius:8px;margin-top:8px" onerror="this.remove()">` : u ? '<div style="color:var(--text-muted);margin-top:6px">🖼 Photo or video: open it in Radica</div>' : '';
       box.innerHTML = radica.err ? `<div class="blog-empty">Could not read Radica: ${escapeHtml(radica.err)}</div>`
         : shown.length ? shown.map((p) => `<div class="bm-item" style="display:block">
-            <div style="font-size:12px;color:var(--text-muted)"><b style="color:var(--text-primary)">${escapeHtml(radicaName(p.author))}</b>${new Date(p.timestamp).toLocaleString()}${p.location ? ' · 📍 ' + escapeHtml(p.location) : ''}</div>
+            <div style="font-size:12px;color:var(--text-muted)"><b style="color:var(--text-primary)">${escapeHtml(radicaName(p.author))}</b> · ${new Date(p.timestamp).toLocaleString()}${p.location ? ' · 📍 ' + escapeHtml(p.location) : ''}</div>
             ${p.is_nsfw ? '<div style="color:var(--text-muted)">Sensitive post: open it in Radica</div>' : `<div style="white-space:pre-wrap;margin-top:4px">${escapeHtml(p.caption)}</div>${media(p.media_uri)}`}
           </div>`).join('') + `<div class="blog-empty">${open}</div>`
         : radica.busy ? '<div class="blog-empty">Loading from Freenet…</div>'
@@ -8099,28 +8210,43 @@ print("Welcome to Orto!")
         if (feedsMode) { renderFeeds(); if (!deleted && !feedData[soul]) feedsRefresh(); }
       });
     }
-    function openFeeds() { openPane('feeds-mode', 'nav-feeds', () => { renderFeeds(); feedsRefresh(); }); feedsMode = true; }
+    function openFeeds() { openPane('feeds-mode', 'nav-feeds', () => { renderFeeds(); feedsRefresh(); }, () => { feedsMode = true; }); }
     function closeFeeds() {
       feedsMode = false;
       document.body.classList.remove('feeds-mode');
       document.getElementById('nav-feeds')?.classList.remove('active');
+    }
+    let _feedsRenderTimer = null;
+    function scheduleFeedsRender() {
+      if (_feedsRenderTimer || !feedsMode) return;
+      _feedsRenderTimer = setTimeout(() => { _feedsRenderTimer = null; if (feedsMode) renderFeeds(); }, 150);
     }
     async function feedsRefresh(force) {
       if (isFreenet) return radicaRefresh(force);
       if (feedBusy) return;
       const todo = Object.keys(feeds).filter((s) => force || !feedData[s] || Date.now() - feedData[s].at > 5 * 60e3);
       if (!todo.length) return;
+      const epoch = sessionEpoch;
       feedBusy = true;
       let i = 0;
-      await Promise.all(Array.from({ length: Math.min(4, todo.length) }, async () => {
-        while (i < todo.length) {
-          const s = todo[i++]; if (!feeds[s]) continue;
-          try { feedData[s] = { at: Date.now(), feed: await os.fetchFeed(feeds[s].url) }; } catch (e) { feedData[s] = { at: Date.now(), err: e.message }; }
-          if (feedsMode) renderFeeds();
-        }
-      }));
-      feedBusy = false;
-      if (feedsMode) renderFeeds();
+      try {
+        await Promise.all(Array.from({ length: Math.min(4, todo.length) }, async () => {
+          while (i < todo.length) {
+            if (epoch !== sessionEpoch || !os) return;
+            const s = todo[i++]; if (!feeds[s]) continue;
+            try {
+              const res = await os.fetchFeed(feeds[s].url);
+              if (epoch === sessionEpoch) feedData[s] = { at: Date.now(), feed: res };
+            } catch (e) {
+              if (epoch === sessionEpoch) feedData[s] = { at: Date.now(), err: e.message };
+            }
+            if (epoch === sessionEpoch) scheduleFeedsRender();
+          }
+        }));
+      } finally {
+        feedBusy = false;
+        if (epoch === sessionEpoch && feedsMode) renderFeeds();
+      }
     }
     const feedPick = (soul) => { feedSel = soul; renderFeeds(); };
     const feedSearch = (v) => { feedQuery = v.toLowerCase(); renderFeeds(); };
@@ -8128,7 +8254,7 @@ print("Welcome to Orto!")
       if (isFreenet) return radicaRender();
       const list = Object.values(feeds).sort((a, b) => (a.folder || '').localeCompare(b.folder || '') || feedTitle(a).localeCompare(feedTitle(b)));
       if (feedSel && !feeds[feedSel]) feedSel = null;
-      const row = (soul, label, n, err) => `<div class="bm-folder ${feedSel === soul ? 'active' : ''}" onclick="feedPick(${soul ? `'${soul}'` : 'null'})" title="${escapeHtml(err || '')}"><span>${escapeHtml(label)}${err ? ' ⚠' : ''}</span><span>${n || ''}</span></div>`;
+      const row = (soul, label, n, err) => `<div class="bm-folder ${feedSel === soul ? 'active' : ''}" data-soul="${soul ? escapeHtml(soul) : ''}" onclick="feedPick(this.dataset.soul || null)" title="${escapeHtml(err || '')}"><span>${escapeHtml(label)}${err ? ' ⚠' : ''}</span><span>${n || ''}</span></div>`;
       let last = null;
       document.getElementById('feeds-list').innerHTML = row(null, 'All', list.reduce((n, f) => n + feedUnread(f), 0)) + list.map((f) => {
         const head = (f.folder || '') !== last && f.folder ? `<div class="feed-folder">${escapeHtml(f.folder)}</div>` : ''; last = f.folder || '';
@@ -8140,7 +8266,7 @@ print("Welcome to Orto!")
       for (const f of list) if (!feedSel || feedSel === f.soul) (feedData[f.soul]?.feed?.items || []).forEach((it, idx) => items.push({ f, it, idx }));
       const shown = items.filter(({ f, it }) => !feedQuery || [it.title, it.summary, feedTitle(f)].join(' ').toLowerCase().includes(feedQuery))
         .sort((a, b) => (b.it.date || 0) - (a.it.date || 0)).slice(0, 200);
-      document.getElementById('feeds-items').innerHTML = shown.length ? shown.map(({ f, it, idx }) => `<div class="bm-item feed-row ${it.date && it.date > (f.readAt || 0) ? 'unread' : ''}" data-act="open" data-soul="${f.soul}:${idx}">
+      document.getElementById('feeds-items').innerHTML = shown.length ? shown.map(({ f, it, idx }) => `<div class="bm-item feed-row ${it.date && it.date > (f.readAt || 0) ? 'unread' : ''}" data-act="open" data-soul="${escapeHtml(f.soul)}:${idx}">
           <div style="flex:1;min-width:0"><b>${escapeHtml(it.title)}</b><small>${escapeHtml(feedTitle(f))}${it.date ? ' · ' + new Date(it.date).toLocaleDateString() : ''}</small></div>
           ${it.link ? actBtn('save', f.soul + ':' + idx, 'bookmark-plus', 'Save as bookmark') : ''}</div>`).join('')
         : feedBusy ? '<div class="blog-empty">Loading…</div>'
@@ -8154,7 +8280,7 @@ print("Welcome to Orto!")
       frag.querySelectorAll('img').forEach((i) => { i.referrerPolicy = 'no-referrer'; i.loading = 'lazy'; });
       const d = document.createElement('div'); d.append(frag); return d.innerHTML;
     }
-    const feedItem = (key) => { const [soul, idx] = key.split(':'); return { f: feeds[soul], it: feedData[soul]?.feed?.items[+idx] }; };
+    const feedItem = (key) => { const sep = String(key || '').lastIndexOf(':'); const soul = sep >= 0 ? key.slice(0, sep) : key, idx = sep >= 0 ? +key.slice(sep + 1) : -1; return { f: feeds[soul], it: feedData[soul]?.feed?.items[idx] }; };
     function feedOpen(key) {
       const { f, it } = feedItem(key); if (!it) return;
       const safeLink = safeHttpUrl(it.link);
@@ -8167,11 +8293,12 @@ print("Welcome to Orto!")
     }
     async function feedSave(key) {
       const { it } = feedItem(key);
+      if (!it || !safeHttpUrl(it.link)) return;
       try { await os.writeBookmark({ url: it.link, title: it.title }); showToast('Saved to Bookmarks'); } catch (e) { showToast(e.message); }
     }
     function feedAdd() {
       const bg = modal(`<label>Feed or site address<input type="text" id="feed-url" placeholder="https://example.com/feed.xml or https://example.com" autocomplete="off"></label>
-        <label>Folder (optional)<input type="text" id="feed-folder" value="${escapeHtml(feedSel ? feeds[feedSel].folder || '' : '')}"></label>
+        <label>Folder (optional)<input type="text" id="feed-folder" value="${escapeHtml(feedSel ? feeds[feedSel]?.folder || '' : '')}"></label>
         <div class="cal-actions"><button class="cal-btn" id="feed-cancel">Cancel</button><button class="cal-btn primary" id="feed-go">Follow</button></div>`);
       document.getElementById('feed-cancel').onclick = () => bg.remove();
       document.getElementById('feed-go').onclick = async (e) => {
@@ -8213,7 +8340,8 @@ print("Welcome to Orto!")
     }
     async function feedsExport() {
       if (!Object.keys(feeds).length) return showToast('No feeds to export');
-      download(new Blob([await os.exportFeedsOpml()], { type: 'text/x-opml' }), 'orto-feeds.opml');
+      try { download(new Blob([await os.exportFeedsOpml()], { type: 'text/x-opml' }), 'orto-feeds.opml'); }
+      catch (e) { showToast(e.message); }
     }
     wire('feeds-items', {
       open: feedOpen,
@@ -8240,7 +8368,7 @@ print("Welcome to Orto!")
     const closeModal = (id = 'zmodal-bg') => document.getElementById(id)?.remove();
 
     async function openFiles(view) {
-      closeCalendar(); closeBlog(); closeTasks(); closeBookmarks(); closeFiles(); closeContacts(); closeSecrets(); closeFeeds(); closeGarden(); closeMedia();
+      closeAllViews();
       filesMode = true;
       filesView = view === 'photos' ? 'photos' : 'list';
       document.body.classList.add('files-mode');
@@ -8260,7 +8388,7 @@ print("Welcome to Orto!")
     const selGet = (k) => k === 'folder' ? filesFolder : k === 'album' ? filesAlbum : mediaPlaylist;
     const selSet = (k, v) => { if (k === 'folder') filesFolder = v; else if (k === 'album') filesAlbum = v; else mediaPlaylist = v; };
     const refreshFiles = () => mediaMode ? renderMedia() : renderFiles();
-    const filesPick = (v) => { selSet(groupKind(), v); refreshFiles(); };
+    const filesPick = (v) => { selSet(groupKind(), v); if (mediaMode) drawMedia(); else drawFiles(); };
     const GROUP_UI = { // where each kind is drawn, and how it is called
       folder: { box: 'files-folders', btn: 'files-newgroup', ren: 'files-rengroup', del: 'files-delgroup', all: 'All files', none: 'Unfiled', add: 'New folder' },
       album: { box: 'files-folders', btn: 'files-newgroup', ren: 'files-rengroup', del: 'files-delgroup', all: 'All photos', none: 'No album', add: 'New album' },
@@ -8276,41 +8404,74 @@ print("Welcome to Orto!")
       let sel = selGet(kind);
       if (sel && !(sel in counts)) { sel = null; selSet(kind, null); }
       const names = Object.keys(counts).sort(), ui = GROUP_UI[kind];
-      const row = (name, label, n, depth = 0) => `<div class="bm-folder ${sel === name ? 'active' : ''}" style="padding-left:${10 + depth * 14}px" onclick="filesPick(${name === null ? 'null' : `decodeURIComponent('${encodeURIComponent(name)}')`})"><span>${escapeHtml(label)}</span><span>${n}</span></div>`;
-      document.getElementById(ui.box).innerHTML = row(null, ui.all, pool.length)
+      const box = document.getElementById(ui.box);
+      const row = (name, label, n, depth = 0) => `<div class="bm-folder ${sel === name ? 'active' : ''}" style="padding-left:${10 + depth * 14}px"${name === null ? ' data-all="1"' : ` data-group="${escapeHtml(name)}"`}><span>${escapeHtml(label)}</span><span>${n}</span></div>`;
+      box.innerHTML = row(null, ui.all, pool.length)
         + names.map(n => row(n, n.split('/').pop(), counts[n], kind === 'folder' ? n.split('/').length - 1 : 0)).join('')
         + (names.length && loose ? row('', ui.none, loose) : '');
+      box.onclick = (e) => {
+        const el = e.target.closest('.bm-folder');
+        if (!el) return;
+        filesPick(el.dataset.all ? null : (el.dataset.group ?? ''));
+      };
       document.getElementById(ui.btn).textContent = ui.add;
       for (const id of [ui.ren, ui.del]) document.getElementById(id).classList.toggle('hidden', !sel);
       return sel;
     }
-    async function renderFiles() {
-      const status = document.getElementById('files-status'), items = document.getElementById('files-items');
-      status.textContent = 'Loading…';
-      let files;
-      try { [files, filesGroups] = await Promise.all([os.listFiles(), os.fileGroups()]); } catch (e) {
-        status.textContent = '';
-        items.innerHTML = '<div class="blog-empty">' + escapeHtml(e.message) + '</div>';
-        return;
-      }
-      status.textContent = '';
-      filesCache = files;
+    function updateFileCounts(files = filesCache) {
       document.getElementById('count-files').textContent = files.length;
       document.getElementById('count-photos').textContent = files.filter(isPhoto).length;
+      document.getElementById('count-media').textContent = files.filter(f => isAudio(f) || isVideo(f)).length;
+    }
+    function drawFiles() {
+      const items = document.getElementById('files-items');
+      const files = filesCache;
+      updateFileCounts(files);
       items.classList.toggle('photo-grid', filesView === 'photos');
       const kind = groupKind(), pool = kind === 'album' ? files.filter(isPhoto) : files;
       const sel = renderFileGroups(pool, kind);
       const shown = pool.filter(f => sel === null || (f[kind] || '') === sel || (kind === 'folder' && sel !== '' && (f.folder || '').startsWith(sel + '/')));
       if (filesView === 'photos') {
-        items.innerHTML = shown.length ? shown.map(f => `<div class="photo-tile" title="${escapeHtml(f.name)}" onclick="photoOpen('${escapeHtml(f.id)}')">${typeof f.thumb === 'string' && f.thumb.startsWith('data:image/') ? `<img src="${escapeHtml(f.thumb)}" alt="">` : '<i class="ti ti-photo"></i>'}</div>`).join('') : '<div class="blog-empty">' + (sel === null ? 'No photos yet. Use Upload.' : 'No photos here. Use Upload, or add one to this album from its menu.') + '</div>';
+        items.innerHTML = shown.length ? shown.map(f => `<div class="photo-tile" title="${escapeHtml(f.name)}" data-id="${escapeHtml(f.id)}">${typeof f.thumb === 'string' && f.thumb.startsWith('data:image/') ? `<img src="${escapeHtml(f.thumb)}" alt="">` : '<i class="ti ti-photo"></i>'}</div>`).join('') : '<div class="blog-empty">' + (sel === null ? 'No photos yet. Use Upload.' : 'No photos here. Use Upload, or add one to this album from its menu.') + '</div>';
+        items.onclick = (e) => { const tile = e.target.closest('.photo-tile'); if (tile?.dataset.id) photoOpen(tile.dataset.id); };
         return;
       }
-      items.innerHTML = shown.length ? shown.map(f => `<div class="bm-item file-item"><div style="flex:1;min-width:0"><b>${escapeHtml(f.name)}</b><small>${humanSize(f.size)} · ${new Date(f.addedAt).toLocaleString()}${f.folder ? ' · ' + escapeHtml(f.folder) : ''}${f.encrypted ? ' · encrypted' : ''}</small></div>
-          <button class="bm-del" title="Move to folder" onclick="filesMove('${escapeHtml(f.id)}','folder')"><i class="ti ti-folder"></i></button>
-          <button class="bm-del" title="Public link" onclick="filesShare('${escapeHtml(f.id)}')"><i class="ti ti-link"></i></button>
-          <button class="bm-del" title="Copy to a shared space" onclick="copyToSpace('files','${escapeHtml(f.id)}')"><i class="ti ti-users-group"></i></button>
-          <button class="bm-del" title="Download" onclick="filesDownload('${escapeHtml(f.id)}','${encodeURIComponent(f.name)}')"><i class="ti ti-download"></i></button>
-          <button class="bm-del" title="Delete" onclick="filesDelete('${escapeHtml(f.id)}')"><i class="ti ti-trash"></i></button></div>`).join('') : '<div class="blog-empty">' + (sel === null ? 'No files yet. Use Upload.' : 'Nothing in this folder. Use Upload, or move files here with the folder button.') + '</div>';
+      items.innerHTML = shown.length ? shown.map(f => `<div class="bm-item file-item" data-id="${escapeHtml(f.id)}" data-name="${escapeHtml(f.name)}"><div style="flex:1;min-width:0"><b>${escapeHtml(f.name)}</b><small>${humanSize(f.size)} · ${new Date(f.addedAt).toLocaleString()}${f.folder ? ' · ' + escapeHtml(f.folder) : ''}${f.encrypted ? ' · encrypted' : ''}</small></div>
+          <button class="bm-del" data-act="move" title="Move to folder"><i class="ti ti-folder"></i></button>
+          <button class="bm-del" data-act="share" title="Public link"><i class="ti ti-link"></i></button>
+          <button class="bm-del" data-act="copy" title="Copy to a shared space"><i class="ti ti-users-group"></i></button>
+          <button class="bm-del" data-act="dl" title="Download"><i class="ti ti-download"></i></button>
+          <button class="bm-del" data-act="del" title="Delete"><i class="ti ti-trash"></i></button></div>`).join('') : '<div class="blog-empty">' + (sel === null ? 'No files yet. Use Upload.' : 'Nothing in this folder. Use Upload, or move files here with the folder button.') + '</div>';
+      items.onclick = (e) => {
+        const btn = e.target.closest('button[data-act]');
+        if (!btn) return;
+        const row = btn.closest('.file-item'), id = row?.dataset.id;
+        if (!id) return;
+        switch (btn.dataset.act) {
+          case 'move': filesMove(id, 'folder'); break;
+          case 'share': filesShare(id); break;
+          case 'copy': copyToSpace('files', id); break;
+          case 'dl': filesDownload(id, row.dataset.name || ''); break;
+          case 'del': filesDelete(id); break;
+        }
+      };
+    }
+    let filesReqSeq = 0;
+    async function renderFiles() {
+      const status = document.getElementById('files-status'), items = document.getElementById('files-items');
+      const seq = ++filesReqSeq, epoch = sessionEpoch;
+      status.textContent = 'Loading…';
+      let files, groups;
+      try { [files, groups] = await Promise.all([os.listFiles(), os.fileGroups()]); } catch (e) {
+        if (seq !== filesReqSeq || epoch !== sessionEpoch) return;
+        status.textContent = '';
+        items.innerHTML = '<div class="blog-empty">' + escapeHtml(e.message) + '</div>';
+        return;
+      }
+      if (seq !== filesReqSeq || epoch !== sessionEpoch) return;
+      status.textContent = '';
+      filesCache = files; filesGroups = groups;
+      drawFiles();
     }
     async function filesNewGroup() {
       const kind = groupKind();
@@ -8388,7 +8549,7 @@ print("Welcome to Orto!")
       refreshFiles();
     }
     async function filesDownload(id, name) {
-      try { download(new Blob([await os.downloadFile(id, { meta: filesCache.find(f => f.id === id) })]), decodeURIComponent(name)); } catch (e) { showToast(e.message); }
+      try { download(new Blob([await os.downloadFile(id, { meta: filesCache.find(f => f.id === id) })]), name || 'download'); } catch (e) { showToast(e.message); }
     }
     async function filesDelete(id) {
       if (!confirm('Delete this file?')) return;
@@ -8410,7 +8571,7 @@ print("Welcome to Orto!")
       const cleanup = () => { if (url) { URL.revokeObjectURL(url); url = null; } };
       const obs = new MutationObserver(() => { if (!bg.isConnected) { cleanup(); obs.disconnect(); } });
       obs.observe(document.body, { childList: true });
-      if (f.thumb) $('photo-full').src = f.thumb; // Show instant thumbnail preview immediately while full file loads
+      if (typeof f.thumb === 'string' && f.thumb.startsWith('data:image/')) $('photo-full').src = f.thumb; // Show instant thumbnail preview immediately while full file loads
       $('ph-close').onclick = () => { closeModal('photo-modal-bg'); cleanup(); };
       $('ph-del').onclick = () => filesDelete(id);
       $('ph-album').onclick = () => { $('ph-close').onclick(); filesMove(id, 'album'); };
@@ -8438,7 +8599,7 @@ print("Welcome to Orto!")
     const mediaType = (f) => /^(audio|video)\//.test(f.type || '') ? f.type : MEDIA_MIME[(f.name.split('.').pop() || '').toLowerCase()] || 'application/octet-stream';
     const mediaTitle = (f) => f.name.replace(/\.[^.]+$/, '').replace(/_+/g, ' ');
     const mediaClock = (t) => isFinite(t) ? Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0') : '0:00';
-    let mediaTab = 'music', mediaQuery = '', mediaQueue = [], mediaIdx = -1, mediaBlobUrl = null;
+    let mediaTab = 'music', mediaQuery = '', mediaQueue = [], mediaIdx = -1, audioBlobUrl = null, mediaSearchTimer = null;
     const mediaParams = new Map(); // file id -> what the service worker needs; re-sent if the worker was stopped
     if (hasServiceWorker()) {
       try {
@@ -8447,24 +8608,24 @@ print("Welcome to Orto!")
     }
 
     async function mediaUrl(f) {
-      if (f.chunked && hasServiceWorker() && (!os || os.mode !== 'freenet')) {
+      if (f.chunked && hasServiceWorker() && os && os.mode !== 'freenet') {
         try {
           const reg = await navigator.serviceWorker.ready;
           const p = { type: 'orto-media', id: f.id, meta: { id: f.id, size: f.size, chunked: f.chunked, type: mediaType(f) }, key: os.key, token: os.token, base: serverUrl || location.origin, pre: os._space ? '/sp/' + os._space : '' };
           mediaParams.set(f.id, p);
-          reg.active.postMessage(p);
+          if (reg.active) reg.active.postMessage(p);
           for (let i = 0; i < 30 && !navigator.serviceWorker.controller; i++) await new Promise(r => setTimeout(r, 100)); // the first visit is controlled a moment after activation
-          if (navigator.serviceWorker.controller) return new URL('__media/' + f.id, reg.scope).href;
+          if (navigator.serviceWorker.controller) return { url: new URL('__media/' + f.id, reg.scope).href, isBlob: false };
         } catch (_) { }
       }
       showToast('Loading ' + mediaTitle(f) + '…');
       const bytes = await os.downloadFile(f.id, { meta: f });
-      return mediaBlobUrl = URL.createObjectURL(new Blob([bytes], { type: mediaType(f) }));
+      return { url: URL.createObjectURL(new Blob([bytes], { type: mediaType(f) })), isBlob: true };
     }
-    function mediaFree() { if (mediaBlobUrl) { URL.revokeObjectURL(mediaBlobUrl); mediaBlobUrl = null; } }
+    function mediaFree() { if (audioBlobUrl) { URL.revokeObjectURL(audioBlobUrl); audioBlobUrl = null; } }
 
     async function openMedia() {
-      closeCalendar(); closeBlog(); closeTasks(); closeBookmarks(); closeFiles(); closeContacts(); closeSecrets(); closeFeeds(); closeGarden(); closeMedia();
+      closeAllViews();
       mediaMode = true;
       document.body.classList.add('media-mode');
       document.querySelectorAll('.sidebar-nav .nav-item').forEach(el => el.classList.remove('active'));
@@ -8477,29 +8638,54 @@ print("Welcome to Orto!")
       document.body.classList.remove('media-mode');
       document.getElementById('nav-media')?.classList.remove('active');
     }
-    const mediaTabSet = (t) => { mediaTab = t; mediaPlaylist = null; renderMedia(); };
-    async function renderMedia() {
+    const mediaTabSet = (t) => { mediaTab = t; mediaPlaylist = null; drawMedia(); };
+    const mediaSearch = (v) => {
+      mediaQuery = v;
+      clearTimeout(mediaSearchTimer);
+      mediaSearchTimer = setTimeout(() => { if (mediaMode) drawMedia(); }, 100);
+    };
+    function drawMedia() {
       const items = document.getElementById('media-items');
-      let files;
-      try { [files, filesGroups] = await Promise.all([os.listFiles(), os.fileGroups()]); } catch (e) { items.innerHTML = '<div class="blog-empty">' + escapeHtml(e.message) + '</div>'; return; }
-      filesCache = files;
-      document.getElementById('count-media').textContent = files.filter(f => isAudio(f) || isVideo(f)).length;
-      document.getElementById('count-files').textContent = files.length;
-      document.getElementById('count-photos').textContent = files.filter(isPhoto).length;
+      const files = filesCache;
+      updateFileCounts(files);
       for (const t of ['music', 'video']) document.getElementById('media-tab-' + t).classList.toggle('active', mediaTab === t);
       const music = mediaTab === 'music', pool = files.filter(music ? isAudio : isVideo);
       const sel = renderFileGroups(pool, 'playlist'), q = mediaQuery.trim().toLowerCase();
       const shown = pool.filter(f => (sel === null || (f.playlist || '') === sel) && (!q || mediaTitle(f).toLowerCase().includes(q)));
-      if (music) shown.sort((a, b) => sel ? a.name.localeCompare(b.name, undefined, { numeric: true }) : 0);
+      if (music && sel) shown.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
       window.mediaShown = shown;
       const playing = mediaQueue[mediaIdx]?.id;
-      items.innerHTML = shown.length ? shown.map(f => `<div class="bm-item file-item media-row ${f.id === playing ? 'playing' : ''}" data-id="${escapeHtml(f.id)}" data-name="${escapeHtml(f.name)}" onclick="mediaPlay(this.dataset.id)">
+      items.innerHTML = shown.length ? shown.map(f => `<div class="bm-item file-item media-row ${f.id === playing ? 'playing' : ''}" data-id="${escapeHtml(f.id)}" data-name="${escapeHtml(f.name)}">
           <i class="ti ti-${music ? (f.id === playing ? 'volume' : 'music') : 'movie'} media-ico"></i>
           <div style="flex:1;min-width:0"><b>${escapeHtml(mediaTitle(f))}</b><small>${humanSize(f.size)}${f.playlist ? ' · ' + escapeHtml(f.playlist) : ''}${f.chunked ? '' : ' · plays after download'}</small></div>
-          <button class="bm-del" title="Add to playlist" onclick="event.stopPropagation();filesMove(this.parentElement.dataset.id,'playlist')"><i class="ti ti-playlist-add"></i></button>
-          <button class="bm-del" title="Download" onclick="event.stopPropagation();filesDownload(this.parentElement.dataset.id,encodeURIComponent(this.parentElement.dataset.name))"><i class="ti ti-download"></i></button>
-          <button class="bm-del" title="Delete" onclick="event.stopPropagation();filesDelete(this.parentElement.dataset.id)"><i class="ti ti-trash"></i></button></div>`).join('')
+          <button class="bm-del" data-act="playlist" title="Add to playlist"><i class="ti ti-playlist-add"></i></button>
+          <button class="bm-del" data-act="dl" title="Download"><i class="ti ti-download"></i></button>
+          <button class="bm-del" data-act="del" title="Delete"><i class="ti ti-trash"></i></button></div>`).join('')
         : '<div class="blog-empty">' + (sel === null && !q ? (music ? 'No music yet. Use Upload (mp3, m4a, ogg, flac, wav...).' : 'No video yet. Use Upload (mp4, webm...).') : 'Nothing here.') + '</div>';
+      items.onclick = (e) => {
+        const row = e.target.closest('.media-row');
+        if (!row) return;
+        const id = row.dataset.id;
+        const btn = e.target.closest('button[data-act]');
+        if (!btn) return mediaPlay(id);
+        e.stopPropagation();
+        if (btn.dataset.act === 'playlist') filesMove(id, 'playlist');
+        else if (btn.dataset.act === 'dl') filesDownload(id, row.dataset.name || '');
+        else if (btn.dataset.act === 'del') filesDelete(id);
+      };
+    }
+    let mediaListSeq = 0;
+    async function renderMedia() {
+      const items = document.getElementById('media-items');
+      const seq = ++mediaListSeq, epoch = sessionEpoch;
+      let files, groups;
+      try { [files, groups] = await Promise.all([os.listFiles(), os.fileGroups()]); } catch (e) {
+        if (seq !== mediaListSeq || epoch !== sessionEpoch) return;
+        items.innerHTML = '<div class="blog-empty">' + escapeHtml(e.message) + '</div>'; return;
+      }
+      if (seq !== mediaListSeq || epoch !== sessionEpoch) return;
+      filesCache = files; filesGroups = groups;
+      drawMedia();
     }
 
     // music: one <audio> that keeps playing while you move around the app; the mini player is its remote
@@ -8511,25 +8697,39 @@ print("Welcome to Orto!")
       mediaQueue = (window.mediaShown || []).filter(isAudio); mediaIdx = Math.max(0, mediaQueue.findIndex(x => x.id === id));
       mediaStart();
     }
+    function updateMediaPlayingRow() {
+      const playing = mediaQueue[mediaIdx]?.id;
+      document.querySelectorAll('#media-items .media-row').forEach(el => {
+        const active = el.dataset.id === playing;
+        el.classList.toggle('playing', active);
+        const ico = el.querySelector('.media-ico');
+        if (ico && mediaTab === 'music') ico.className = `ti ti-${active ? 'volume' : 'music'} media-ico`;
+      });
+    }
     async function mediaStart() {
       const f = mediaQueue[mediaIdx]; if (!f) return;
       const a = $a();
       if (!a) return;
-      const seq = ++mediaReqSeq;
+      const seq = ++mediaReqSeq, epoch = sessionEpoch;
       document.getElementById('mini-player').classList.remove('hidden'); document.body.classList.add('has-player');
       document.getElementById('mp-title').textContent = mediaTitle(f);
       a.pause(); mediaFree();
       try {
-        const src = await mediaUrl(f);
-        if (seq !== mediaReqSeq || mediaQueue[mediaIdx]?.id !== f.id) return;
-        a.src = src;
+        const { url, isBlob } = await mediaUrl(f);
+        if (seq !== mediaReqSeq || epoch !== sessionEpoch || mediaQueue[mediaIdx]?.id !== f.id) {
+          if (isBlob) URL.revokeObjectURL(url);
+          return;
+        }
+        if (isBlob) audioBlobUrl = url;
+        a.src = url;
         await a.play();
-      } catch (e) { if (seq === mediaReqSeq && e.name !== 'AbortError') showToast('Cannot play ' + mediaTitle(f) + ': ' + e.message); }
-      if (seq !== mediaReqSeq) return;
+      } catch (e) { if (seq === mediaReqSeq && epoch === sessionEpoch && e.name !== 'AbortError') showToast('Cannot play ' + mediaTitle(f) + ': ' + e.message); }
+      if (seq !== mediaReqSeq || epoch !== sessionEpoch) return;
       if ('mediaSession' in navigator) { try { navigator.mediaSession.metadata = new MediaMetadata({ title: mediaTitle(f), artist: 'Orto' }); } catch (_) { } }
-      if (mediaMode) renderMedia();
+      if (mediaMode) updateMediaPlayingRow();
     }
     function stopMedia() {
+      ++mediaReqSeq;
       try {
         const a = $a();
         if (a) { a.pause(); a.removeAttribute('src'); a.load(); }
@@ -8539,11 +8739,12 @@ print("Welcome to Orto!")
       const mp = document.getElementById('mini-player');
       if (mp) mp.classList.add('hidden');
       document.body.classList.remove('has-player');
+      if (mediaMode) updateMediaPlayingRow();
     }
     window.stopMedia = stopMedia;
     function initMediaPlayer() {
       const a = $a(), $ = (x) => document.getElementById(x); let drag = false;
-      $('mp-play').onclick = () => a.src ? (a.paused ? a.play() : a.pause()) : null;
+      $('mp-play').onclick = () => { if (!a.getAttribute('src')) return; if (a.paused) a.play().catch(() => {}); else a.pause(); };
       $('mp-next').onclick = () => { if (mediaIdx < mediaQueue.length - 1) { mediaIdx++; mediaStart(); } };
       $('mp-prev').onclick = () => { if (a.currentTime > 3 || mediaIdx === 0) a.currentTime = 0; else { mediaIdx--; mediaStart(); } };
       $('mp-close').onclick = stopMedia;
@@ -8554,30 +8755,46 @@ print("Welcome to Orto!")
       a.addEventListener('pause', () => { $('mp-play').innerHTML = '<i class="ti ti-player-play"></i>'; });
       a.addEventListener('ended', () => { if (mediaIdx < mediaQueue.length - 1) { mediaIdx++; mediaStart(); } });
       a.addEventListener('error', () => { if (a.getAttribute('src')) showToast('The player could not read this file'); });
-      if ('mediaSession' in navigator) for (const [act, fn] of [['play', () => a.play()], ['pause', () => a.pause()], ['nexttrack', () => $('mp-next').onclick()], ['previoustrack', () => $('mp-prev').onclick()]]) { try { navigator.mediaSession.setActionHandler(act, fn); } catch (_) { } }
+      if ('mediaSession' in navigator) for (const [act, fn] of [['play', () => { if (a.getAttribute('src')) a.play().catch(() => {}); }], ['pause', () => a.pause()], ['nexttrack', () => $('mp-next').onclick()], ['previoustrack', () => $('mp-prev').onclick()]]) { try { navigator.mediaSession.setActionHandler(act, fn); } catch (_) { } }
     }
     initMediaPlayer();
 
     // video: a modal with the native controls
     async function videoOpen(f) {
-      $a().pause();
-      const seq = ++mediaReqSeq;
+      $a()?.pause();
+      const seq = ++mediaReqSeq, epoch = sessionEpoch;
       const bg = openModal(`<b>${escapeHtml(mediaTitle(f))}</b><div style="text-align:center;margin-top:8px"><video id="vid" controls autoplay playsinline style="max-width:100%;max-height:68vh;background:#000;border-radius:8px"></video></div>
         <div class="cal-actions"><button class="cal-btn primary" id="vid-close">Close</button></div>`, 'video-modal-bg');
       bg.firstChild.style.maxWidth = 'min(94vw, 900px)';
-      const v = bg.querySelector('#vid'), done = () => { ++mediaReqSeq; v.pause(); v.removeAttribute('src'); v.load(); mediaFree(); closeModal('video-modal-bg'); };
+      const v = bg.querySelector('#vid');
+      let vidBlobUrl = null;
+      const cleanup = () => {
+        if (vidBlobUrl) { URL.revokeObjectURL(vidBlobUrl); vidBlobUrl = null; }
+        v.pause(); v.removeAttribute('src'); v.load();
+      };
+      const done = () => { ++mediaReqSeq; cleanup(); closeModal('video-modal-bg'); };
+      const obs = new MutationObserver(() => { if (!bg.isConnected) { cleanup(); obs.disconnect(); } });
+      obs.observe(document.body, { childList: true });
       bg.querySelector('#vid-close').onclick = done;
       bg.addEventListener('mousedown', (e) => { if (e.target === bg) done(); });
       try {
-        const src = await mediaUrl(f);
-        if (seq !== mediaReqSeq || !bg.isConnected) return;
-        v.src = src;
-      } catch (e) { if (seq === mediaReqSeq && bg.isConnected) showToast(e.message); }
+        const { url, isBlob } = await mediaUrl(f);
+        if (seq !== mediaReqSeq || epoch !== sessionEpoch || !bg.isConnected) {
+          if (isBlob) URL.revokeObjectURL(url);
+          return;
+        }
+        if (isBlob) vidBlobUrl = url;
+        v.src = url;
+      } catch (e) { if (seq === mediaReqSeq && epoch === sessionEpoch && bg.isConnected) showToast(e.message); }
     }
 
     // Public share links: the item is encrypted with a fresh key that only lives in the link's #fragment
     function shareDialog(r) {
-      const bg = openModal(`<b>Public link</b><p class="hint">Anyone with this link can read “${escapeHtml(r.title || '')}”. The server cannot. Revoke it any time in Settings.</p>
+      const freenetShare = isFreenet || (os && os.mode === 'freenet');
+      const hint = freenetShare
+        ? 'Anyone with this link can read “' + escapeHtml(r.title || '') + '”. The decryption key is inside the link fragment.'
+        : 'Anyone with this link can read “' + escapeHtml(r.title || '') + '”. The server cannot. Revoke it any time in Settings.';
+      const bg = openModal(`<b>Public link</b><p class="hint">${hint}</p>
         <input type="text" id="share-url" readonly value="${escapeHtml(r.url)}">
         <div class="cal-actions"><button class="cal-btn" id="sh-close">Close</button><button class="cal-btn primary" id="sh-copy">Copy</button></div>`);
       const input = bg.querySelector('#share-url'); input.select();
@@ -8586,7 +8803,7 @@ print("Welcome to Orto!")
     }
     async function shareNoteLink() {
       document.getElementById('more-menu-popover')?.classList.add('hidden');
-      if (!selectedNoteId) return showToast('Open a note first');
+      if (!selectedNoteId || selectedNoteId === 'new') return showToast('Open a note first');
       try { shareDialog(await os.shareNote(selectedNoteId)); } catch (e) { showToast(e.message); }
     }
 
@@ -8607,16 +8824,16 @@ print("Welcome to Orto!")
           }
           const isDownloaded = safeStore.getItem('orto_ai_downloaded') === '1';
           if (isDownloaded) {
-            status.textContent = '✓ Modelli scaricati e pronti all\'uso offline.';
+            status.textContent = '✓ Models downloaded and ready for offline use.';
             if (btnDl) {
-              btnDl.innerHTML = '<i class="ti ti-check"></i> Modelli scaricati (100%)';
+              btnDl.innerHTML = '<i class="ti ti-check"></i> Models downloaded (100%)';
               btnDl.disabled = true;
               btnDl.style.display = 'inline-flex';
             }
           } else {
             status.textContent = box.checked
               ? (isFreenet ? 'Enabled. Click "Download models now" to preload them, or they will download on first use in a note.' : 'Enabled. Models will download on first use in a note.')
-              : (isFreenet ? 'Ready to enable.' : 'Ready to enable.');
+              : 'Ready to enable.';
             if (btnDl) {
               btnDl.style.display = box.checked ? 'inline-flex' : 'none';
               btnDl.disabled = false;
@@ -8635,15 +8852,15 @@ print("Welcome to Orto!")
         if (btnDl) {
           btnDl.onclick = async () => {
             btnDl.disabled = true;
-            status.textContent = 'Avvio caricamento modelli…';
+            status.textContent = 'Starting model download…';
             try {
               await ai.preloadModels({
                 base: serverUrl || '',
                 onProgress: (p) => {
                   if (typeof p === 'number' && p >= 0 && p <= 1) {
                     const pct = Math.round(p * 100);
-                    status.textContent = `Scaricamento modelli da HuggingFace: ${pct}%`;
-                    btnDl.textContent = `Scaricamento… ${pct}%`;
+                    status.textContent = `Downloading models from HuggingFace: ${pct}%`;
+                    btnDl.textContent = `Downloading… ${pct}%`;
                   }
                 }
               });
@@ -8651,11 +8868,11 @@ print("Welcome to Orto!")
               box.checked = true;
               ai.setAiEnabled(true);
               updateStatus();
-              showToast('Modelli scaricati e pronti all\'uso offline!');
+              showToast('Models downloaded and ready for offline use!');
             } catch (err) {
               status.textContent = 'Error: ' + err.message;
               btnDl.disabled = false;
-              btnDl.innerHTML = '<i class="ti ti-download"></i> Riprova download';
+              btnDl.innerHTML = '<i class="ti ti-download"></i> Retry download';
               showToast('Model download error: ' + err.message);
             }
           };
@@ -8672,30 +8889,35 @@ print("Welcome to Orto!")
       bg.querySelector('#ai-cancel').onclick = () => closeModal('ai-modal-bg');
       try {
         const found = (await ai.suggestTags(text, { base: serverUrl || '', onProgress: (p) => { if (typeof p === 'number' && p > 0 && p < 1) body.textContent = 'Downloading the model… ' + Math.round(p * 100) + '%'; } })).filter(t => !existing.includes(t.tag));
+        if (!bg.isConnected) return;
         if (!found.length) { body.textContent = 'No new tags to suggest.'; return; }
         body.className = ''; body.removeAttribute('id');
-        body.innerHTML = found.map(t => `<label style="flex-direction:row;align-items:center;gap:8px;margin:6px 0"><input type="checkbox" data-tag="${escapeHtml(t.tag)}" checked> <span>${t.emoji}</span> <b>${escapeHtml(t.tag)}</b> <small class="hint">${escapeHtml(t.label)} · ${Math.round(t.score * 100)}%</small></label>`).join('')
+        body.innerHTML = found.map(t => `<label style="flex-direction:row;align-items:center;gap:8px;margin:6px 0"><input type="checkbox" data-tag="${escapeHtml(t.tag)}" checked> <span>${escapeHtml(t.emoji)}</span> <b>${escapeHtml(t.tag)}</b> <small class="hint">${escapeHtml(t.label)} · ${Math.round(t.score * 100)}%</small></label>`).join('')
           + '<p class="hint">Gist by Desert Ant Labs</p>';
         const ok = bg.querySelector('#ai-apply'); ok.classList.remove('hidden');
         ok.onclick = () => { apply([...bg.querySelectorAll('input[data-tag]:checked')].map(i => i.dataset.tag)); closeModal('ai-modal-bg'); };
-      } catch (e) { body.textContent = e.message; }
+      } catch (e) { if (bg.isConnected) body.textContent = e.message; }
     }
     async function suggestTagsForNote() {
       document.getElementById('more-menu-popover')?.classList.add('hidden');
+      const noteId = selectedNoteId;
       const ta = document.getElementById('editor-textarea'), title = document.getElementById('editor-title').value;
-      if (!selectedNoteId || !ta) return showToast('Open a note first');
+      if (!noteId || !ta) return showToast('Open a note first');
       const existing = extractTagsFromNote({ title, body: ta.value });
       aiSuggest({ text: title + '\n' + ta.value, existing, apply: (tags) => {
-        if (!tags.length) return;
-        const body = ta.value.replace(/\s*$/, '') + '\n\n' + tags.map(t => '#' + t).join(' ') + '\n';
-        ta.value = body; handleBodyInput(body); renderEditor(); triggerRender();
+        if (!tags.length || selectedNoteId !== noteId) return;
+        const curTa = document.getElementById('editor-textarea');
+        if (!curTa) return;
+        const body = curTa.value.replace(/\s*$/, '') + '\n\n' + tags.map(t => '#' + t).join(' ') + '\n';
+        curTa.value = body; handleBodyInput(body); renderEditor(); triggerRender();
         showToast('Added ' + tags.map(t => '#' + t).join(' '));
       } });
     }
     async function suggestEmojiForNote() {
       document.getElementById('more-menu-popover')?.classList.add('hidden');
+      const noteId = selectedNoteId;
       const ta = document.getElementById('editor-textarea'), ti = document.getElementById('editor-title');
-      if (!selectedNoteId || !ta) return showToast('Open a note first');
+      if (!noteId || !ta) return showToast('Open a note first');
       const ai = await aiMod();
       const bg = openModal(`<b>Suggest emoji</b><p class="hint" id="ai-body">Loading the on-device model…</p>
         <div class="cal-actions"><button class="cal-btn" id="ai-cancel">Close</button></div>`, 'ai-modal-bg');
@@ -8703,15 +8925,19 @@ print("Welcome to Orto!")
       bg.querySelector('#ai-cancel').onclick = () => closeModal('ai-modal-bg');
       try {
         const found = await ai.suggestEmoji(ti.value + '\n' + ta.value.slice(0, 500), { base: serverUrl || '', onProgress: (p) => { if (typeof p === 'number' && p > 0 && p < 1) body.textContent = 'Downloading the model… ' + Math.round(p * 100) + '%'; } });
+        if (!bg.isConnected) return;
         if (!found.length) { body.textContent = 'No emoji to suggest.'; return; }
         body.className = ''; body.removeAttribute('id');
         body.innerHTML = '<p class="hint">Tap one to put it at the start of the title.</p><div style="display:flex;gap:8px;flex-wrap:wrap">'
           + found.map(e => `<button class="cal-btn" data-emoji="${escapeHtml(e.emoji)}" title="${Math.round(e.confidence * 100)}%" style="font-size:1.6em">${escapeHtml(e.emoji)}</button>`).join('') + '</div><p class="hint">Emo by Desert Ant Labs</p>';
         body.querySelectorAll('[data-emoji]').forEach(b => b.onclick = () => {
-          ti.value = b.dataset.emoji + ' ' + ti.value.replace(/^\p{Extended_Pictographic}\uFE0F?\s*/u, '');
-          handleTitleInput(ti.value); closeModal('ai-modal-bg');
+          if (selectedNoteId !== noteId) { closeModal('ai-modal-bg'); return; }
+          const curTi = document.getElementById('editor-title');
+          if (!curTi) { closeModal('ai-modal-bg'); return; }
+          curTi.value = b.dataset.emoji + ' ' + curTi.value.replace(/^\p{Extended_Pictographic}\uFE0F?\s*/u, '');
+          handleTitleInput(curTi.value); closeModal('ai-modal-bg');
         });
-      } catch (e) { body.textContent = e.message; }
+      } catch (e) { if (bg.isConnected) body.textContent = e.message; }
     }
     async function suggestTagsForBookmark(input, title, url) {
       const existing = input.value.split(',').map(t => t.trim().replace(/^#/, '').toLowerCase()).filter(Boolean);
@@ -8733,13 +8959,13 @@ print("Welcome to Orto!")
         <div id="st-freenet"><p class="hint">Loading Freenet status…</p></div>` : ''}
         <h4>${isFreenet ? 'Tag and emoji suggestions (Desert Ant Labs)' : 'Tag and emoji suggestions'}</h4>
         <p class="hint">${isFreenet ? 'Tag (<b>Gist</b>) and emoji (<b>Emo</b>) suggestions run locally in the browser via WebAssembly. Your text never leaves the device. On first use, or when you press the button below, about 75 MB are downloaded from huggingface.co and cached locally.' : 'Suggests tags for notes and bookmarks (<b>Gist</b>) and an emoji for a note\'s title (<b>Emo</b>), small models by <a href="https://desertant.com/models/gist/" target="_blank" rel="noopener">Desert Ant Labs</a> that run in this browser: your text is not sent anywhere. The first time, the browser downloads about 75 MB from huggingface.co.'}</p>
-        <label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="st-ai"> ${isFreenet ? 'Suggest tags and emoji on this device' : 'Suggest tags and emoji on this device'}</label>
+        <label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="st-ai"> Suggest tags and emoji on this device</label>
         <div id="st-ai-ctrl" style="margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button class="cal-btn" id="st-ai-download" style="font-size:12px;display:none;"><i class="ti ti-download"></i> Download models now (~75 MB)</button>
           <span class="hint" id="st-ai-status" style="font-size:12px;"></span>
         </div>
         <p class="hint" style="font-size:11.5px;color:var(--text-muted);margin-top:4px;">
-          <i class="ti ti-info-circle"></i> ${isFreenet ? 'Once enabled, you will find <b>Suggest tags</b> and <b>Suggest emoji</b> in the note options menu (···).' : 'Once enabled, you will find <b>Suggest tags</b> and <b>Suggest emoji</b> in the note options menu (···).'}</p>
+          <i class="ti ti-info-circle"></i> Once enabled, you will find <b>Suggest tags</b> and <b>Suggest emoji</b> in the note options menu (···).</p>
         ${isFreenet ? '' : '<h4>Shared links</h4><div id="st-shares"><p class="hint">Loading…</p></div>'}
         ${isFreenet || isDemo ? '' : `<h4>Password</h4>
         <p class="hint">Changes the encryption key: everything is re-encrypted and your other sessions are signed out. Export first; it can take a while with many files.</p>
@@ -8755,10 +8981,16 @@ print("Welcome to Orto!")
       };
       $('st-import').onclick = () => $('st-import-file').click();
       $('st-import-file').onchange = async (e) => {
-        const file = e.target.files[0]; if (!file) return;
+        const file = e.target.files[0]; e.target.value = ''; if (!file) return;
         if (!confirm('Import ' + file.name + ' into this account? Items with the same id are overwritten.')) return;
         showToast('Importing…');
-        try { const r = await os.importAll(JSON.parse(await file.text())); showToast(`Imported ${r.records} items, ${r.posts} posts, ${r.files} files`); if (filesMode) renderFiles(); }
+        try {
+          const r = await os.importAll(JSON.parse(await file.text()));
+          showToast(`Imported ${r.records} items, ${r.posts} posts, ${r.files} files`);
+          if (mediaMode) renderMedia();
+          else if (filesMode) renderFiles();
+          else os.listFiles().then(files => { filesCache = files; updateFileCounts(files); }).catch(() => {});
+        }
         catch (err) { showToast(err.message); }
       };
 
@@ -8797,13 +9029,7 @@ print("Welcome to Orto!")
             }
           };
           if (btnDl) btnDl.onclick = () => {
-            const blob = new Blob([`Orto Sovereign Freenet Key: Keep this safe!\n${storedSecret}\n`], { type: 'text/plain' });
-            const a = document.createElement('a');
-            const url = URL.createObjectURL(blob);
-            a.href = url;
-            a.download = `orto-freenet-key.txt`;
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            download(new Blob([`Orto Sovereign Freenet Key: Keep this safe!\n${storedSecret}\n`], { type: 'text/plain' }), 'orto-freenet-key.txt');
           };
           return;
         }
@@ -8819,7 +9045,7 @@ print("Welcome to Orto!")
         try {
           await root.changePassword(p1);
           if (!os._space) Object.assign(os, { key: root.key, _auth: root._auth });
-          for (const c of [bmCache, notesCache, calCache, tasksCache]) { try { c.reset(); } catch (_) {} }
+          for (const c of [bmCache, notesCache, calCache, tasksCache, projectsCache]) { try { c.reset(); } catch (_) {} }
           mediaParams.clear();
           try { if (hasServiceWorker()) navigator.serviceWorker.controller?.postMessage({ type: 'orto-media-clear' }); } catch (_) {}
           showToast('Password changed'); closeModal();
@@ -8848,7 +9074,7 @@ print("Welcome to Orto!")
     // Shared spaces: notes, tasks, events, files and media shared with other Orto users (see Orto.openSpace in orto.js).
     // Switching swaps `os` for a view on that space and reloads every collection; the key never leaves the browsers.
     // ═══════════════════════════════════════════════════════════════
-    let currentSpace = null, spaceList = [];
+    let currentSpace = null, spaceList = [], spDrawSeq = 0;
     const spBtn = (act, id, label, cls = '') => `<button class="cal-btn ${cls}" data-act="${act}" data-id="${escapeHtml(String(id))}" style="flex:none">${label}</button>`;
 
     function startSpaces() {
@@ -8872,21 +9098,27 @@ print("Welcome to Orto!")
     async function switchSpace(id) {
       let next;
       try { next = id ? await root.openSpace(id) : root.personal(); } catch (e) { return showToast(e.message); }
+      clearTimeout(autoSaveTimeout); autoSaveTimeout = null;
+      clearTimeout(renderTimer); renderTimer = null;
+      clearTimeout(bmTimer); bmTimer = null;
+      closeEventModal(); closeTaskModal(); closeModal('video-modal-bg'); closeModal('photo-modal-bg');
       stopMedia(); try { if (hasServiceWorker()) navigator.serviceWorker.controller?.postMessage({ type: 'orto-media-clear' }); } catch (_) { }
       os.close(); // no more callbacks from the old view
       os = next; window.os = os;
       currentSpace = id ? { id: next.spaceId, name: next.spaceName, role: next.spaceRole } : null;
       document.body.classList.toggle('in-space', !!currentSpace);
-      closeCalendar(); closeBlog(); closeTasks(); if (typeof closeProjects === 'function') closeProjects(); closeBookmarks(); closeFiles(); closeContacts(); closeSecrets(); closeFeeds(); closeGarden(); closeMedia();
+      closeAllViews();
       for (const m of [localNotes, projects, calEvents, blogPosts, bookmarks, contacts, secrets, feeds, feedData, tasks]) for (const k of Object.keys(m)) delete m[k];
       attachCache.forEach((u) => { try { URL.revokeObjectURL(u); } catch (_) { } }); attachCache.clear(); mediaParams.clear();
       for (const c of [bmCache, notesCache, calCache, tasksCache, projectsCache]) c.reset();
       if (typeof selectedProjectId !== 'undefined') selectedProjectId = null;
       selectedNoteId = null; filesCache = []; filesGroups = { folders: [], albums: [], playlists: [] }; filesFolder = filesAlbum = mediaPlaylist = null;
-      document.querySelectorAll('.nav-count').forEach((el) => { if (el.id !== 'count-garden' && el.id !== 'count-spaces') el.textContent = '0'; });
+      invalidateEditorCache();
+      document.querySelectorAll('.nav-count').forEach((el) => { if (el.id !== 'count-spaces') el.textContent = el.id === 'count-garden' ? '' : '0'; });
       document.getElementById('space-label').textContent = currentSpace ? currentSpace.name : 'Personal';
       openOrtoApp();
       syncStart(); loadNotes(); loadProjects(); loadCalendar(); loadBlog(); loadBookmarks(); loadContacts(); loadSecrets(); loadFeeds(); loadTasks();
+      os.listFiles().then(files => { if (os === next) { filesCache = files; updateFileCounts(files); } }).catch(() => {});
       if (document.getElementById('sp-modal')) drawSpaces();
     }
 
@@ -8895,12 +9127,12 @@ print("Welcome to Orto!")
       let members, links = [];
       try { members = await os.members(); if (owner) links = await os.listLinks(); } catch (e) { return `<p class="hint">${escapeHtml(e.message)}</p>`; }
       const roleSel = (cur, extra = '') => `<select ${extra} style="flex:none"><option${cur === 'editor' ? ' selected' : ''}>editor</option><option${cur === 'viewer' ? ' selected' : ''}>viewer</option></select>`;
-      let h = `<h4>${escapeHtml(currentSpace.name)}</h4><p class="hint">Your role: ${currentSpace.role}.${currentSpace.role === 'viewer' ? ' Read-only.' : ''} Everything in here (notes, tasks, calendar, files, media) is shared with the members and end-to-end encrypted.</p>`;
-      h += members.map((m) => `<div class="share-row"><i class="ti ti-user"></i><span title="Key fingerprint ${escapeHtml(m.fingerprint || '')}">${escapeHtml(m.name)} <small class="hint">${m.status === 'pending' ? 'invited · ' : ''}${m.role}</small></span>${owner && m.role !== 'owner' ? roleSel(m.role, `data-role="${escapeHtml(m.name)}"`) + spBtn('remove', m.name, 'Remove') : ''}</div>`).join('');
+      let h = `<h4>${escapeHtml(currentSpace.name)}</h4><p class="hint">Your role: ${escapeHtml(currentSpace.role)}.${currentSpace.role === 'viewer' ? ' Read-only.' : ''} Everything in here (notes, tasks, calendar, files, media) is shared with the members and end-to-end encrypted.</p>`;
+      h += members.map((m) => `<div class="share-row"><i class="ti ti-user"></i><span title="Key fingerprint ${escapeHtml(m.fingerprint || '')}">${escapeHtml(m.name)} <small class="hint">${m.status === 'pending' ? 'invited · ' : ''}${escapeHtml(m.role)}</small></span>${owner && m.role !== 'owner' ? roleSel(m.role, `data-role="${escapeHtml(m.name)}"`) + spBtn('remove', m.name, 'Remove') : ''}</div>`).join('');
       if (owner) {
         h += `<div class="row"><input type="text" id="sp-inv" placeholder="${isFreenet ? "Recipient's Public Key" : 'Orto username to invite'}" autocapitalize="none" spellcheck="false">${roleSel('editor', 'id="sp-inv-role"')}${spBtn('invite', '', 'Invite')}</div>`;
         h += `<h4>Invite links</h4><p class="hint">${isFreenet ? 'Self-contained peer-to-peer invite link. Anyone who opens or pastes it joins with its role. Share only with people you trust.' : 'Any registered Orto user who opens the link joins with its role. The key is in the link after the #: the server never sees it.'}</p>`;
-        h += links.map((l) => `<div class="share-row"><i class="ti ti-link"></i><span>${l.role} link</span><button class="cal-btn" data-act="copy" data-id="${escapeHtml(l.url)}">Copy</button>${spBtn('revoke', l.token, 'Revoke')}</div>`).join('');
+        h += links.map((l) => `<div class="share-row"><i class="ti ti-link"></i><span>${escapeHtml(l.role)} link</span><button class="cal-btn" data-act="copy" data-id="${escapeHtml(l.url)}">Copy</button>${spBtn('revoke', l.token, 'Revoke')}</div>`).join('');
         h += `<div class="cal-actions" style="justify-content:flex-start">${spBtn('link', 'viewer', 'New viewer link')}${spBtn('link', 'editor', 'New editor link')}</div>`;
         h += `<div class="cal-actions">${spBtn('delete', '', 'Delete this space')}</div><p class="hint">Removing a member changes the space key, so they cannot open anything written afterwards.</p>`;
       } else h += `<div class="cal-actions">${spBtn('leave', currentSpace.id, 'Leave this space')}</div>`;
@@ -8908,14 +9140,17 @@ print("Welcome to Orto!")
     }
     async function drawSpaces() {
       const body = document.getElementById('sp-body'); if (!body) return;
+      const seq = ++spDrawSeq, epoch = sessionEpoch;
       const active = spaceList.filter((x) => x.status === 'active'), pending = spaceList.filter((x) => x.status === 'pending');
-      
+
       let pubkeyBox = '';
       if (isFreenet) {
         try {
           const kp = await root._kp();
+          if (seq !== spDrawSeq || epoch !== sessionEpoch || !body.isConnected) return;
           if (kp?.pub) {
             const fp = await root.fingerprint(kp.pub).catch(() => '');
+            if (seq !== spDrawSeq || epoch !== sessionEpoch || !body.isConnected) return;
             pubkeyBox = `<div style="background:var(--bg-card);border:1px solid var(--border);padding:10px 12px;border-radius:8px;margin-bottom:14px;">
               <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
                 <span style="font-weight:600;font-size:12px;"><i class="ti ti-key"></i> Your Public Key (Freenet)</span>
@@ -8929,10 +9164,12 @@ print("Welcome to Orto!")
       }
 
       let h = pubkeyBox + `<h4>Open</h4><div class="share-row"><i class="ti ti-user"></i><span>Personal</span>${currentSpace ? spBtn('go', '', 'Open') : '<small class="hint">open now</small>'}</div>`;
-      h += active.map((x) => `<div class="share-row"><i class="ti ti-users-group"></i><span title="${escapeHtml(x.name)}">${escapeHtml(x.name)} <small class="hint">${x.role}</small></span>${currentSpace?.id === x.id ? '<small class="hint">open now</small>' : spBtn('go', x.id, 'Open')}</div>`).join('');
-      if (pending.length) h += '<h4>Invitations</h4>' + pending.map((x) => `<div class="share-row"><i class="ti ti-mail"></i><span>${escapeHtml(x.name)} <small class="hint">${x.role} · from ${escapeHtml(x.invitedBy || '?')}</small></span>${spBtn('accept', x.id, 'Accept', 'primary')}${spBtn('decline', x.id, 'Decline')}</div>`).join('');
+      h += active.map((x) => `<div class="share-row"><i class="ti ti-users-group"></i><span title="${escapeHtml(x.name)}">${escapeHtml(x.name)} <small class="hint">${escapeHtml(x.role)}</small></span>${currentSpace?.id === x.id ? '<small class="hint">open now</small>' : spBtn('go', x.id, 'Open')}</div>`).join('');
+      if (pending.length) h += '<h4>Invitations</h4>' + pending.map((x) => `<div class="share-row"><i class="ti ti-mail"></i><span>${escapeHtml(x.name)} <small class="hint">${escapeHtml(x.role)} · from ${escapeHtml(x.invitedBy || '?')}</small></span>${spBtn('accept', x.id, 'Accept', 'primary')}${spBtn('decline', x.id, 'Decline')}</div>`).join('');
       h += `<h4>New</h4><div class="row"><input type="text" id="sp-new" placeholder="Name of a new space">${spBtn('create', '', 'Create')}</div><div class="row"><input type="text" id="sp-join" placeholder="Paste an invite link or code">${spBtn('join', '', 'Join')}</div>`;
-      body.innerHTML = h + (currentSpace ? await spManage() : '');
+      const manageHtml = currentSpace ? await spManage() : '';
+      if (seq !== spDrawSeq || epoch !== sessionEpoch || !body.isConnected) return;
+      body.innerHTML = h + manageHtml;
     }
     function openSpaces() {
       const modalDesc = isFreenet
@@ -8970,7 +9207,7 @@ print("Welcome to Orto!")
           case 'copy': try { await navigator.clipboard.writeText(id); showToast('Link copied'); } catch (_) { showToast('Copy not allowed here'); } return;
           case 'revoke': if (confirm('Revoke this link? It stops working at once (members who already joined stay).')) return run(() => os.revokeLink(id), 'Link revoked'); return;
           case 'leave': if (confirm('Leave this space?')) return run(async () => { await root.leaveSpace(isFreenet ? id : Number(id)); await switchSpace(null); }, 'Left'); return;
-          case 'delete': if (confirm('Delete "' + currentSpace.name + '" and everything in it, for every member? This cannot be undone.')) return run(async () => { const sp = os; await switchSpace(null); await sp.deleteSpace(); }, 'Space deleted'); return;
+          case 'delete': if (confirm('Delete "' + currentSpace.name + '" and everything in it, for every member? This cannot be undone.')) return run(async () => { await os.deleteSpace(); await switchSpace(null); }, 'Space deleted'); return;
         }
       });
       bg.addEventListener('change', (e) => { const n = e.target.dataset?.role; if (n) run(() => os.setRole(n, e.target.value), 'Role changed'); });
@@ -8979,7 +9216,7 @@ print("Welcome to Orto!")
     // note or file -> another space (or back to Personal); the item is decrypted here and encrypted again with the other key
     function copyToSpace(coll, soul) {
       document.getElementById('more-menu-popover')?.classList.add('hidden');
-      if (!soul) return showToast('Open a note first');
+      if (!soul || soul === 'new') return showToast('Save or open a note first');
       const dests = [...(currentSpace ? [{ id: '', name: 'Personal' }] : []), ...spaceList.filter((x) => x.status === 'active' && x.id !== currentSpace?.id)];
       if (!dests.length) return showToast('Create a shared space first (Shared spaces in the sidebar)');
       const bg = openModal(`<b>Copy to…</b><p class="hint">A copy goes there; the original stays here.</p>${dests.map((d) => `<div class="share-row"><i class="ti ti-${d.id === '' ? 'user' : 'users-group'}"></i><span>${escapeHtml(d.name)}</span>${spBtn('to', d.id, 'Copy')}</div>`).join('')}<div class="cal-actions"><button class="cal-btn" id="cp-cancel">Cancel</button></div>`);
@@ -8987,18 +9224,33 @@ print("Welcome to Orto!")
       bg.onclick = async (e) => {
         const b = e.target.closest('[data-act="to"]'); if (!b) return;
         closeModal(); showToast('Copying…');
-        try { await os.copyTo(b.dataset.id ? await root.openSpace(isFreenet ? b.dataset.id : Number(b.dataset.id)) : root.personal(), coll, soul); showToast('Copied'); }
-        catch (err) { showToast(err.message); }
+        try {
+          const dest = b.dataset.id ? await root.openSpace(isFreenet ? b.dataset.id : Number(b.dataset.id)) : root.personal();
+          try { await os.copyTo(dest, coll, soul); showToast('Copied'); }
+          finally { dest.close(); }
+        } catch (err) { showToast(err.message); }
       };
     }
 
     // Servers: remember the ones you use; the choice is stored in this browser only
     // Public demo account (server started with ORTO_DEMO=1): the server says so in /api/config
-    let demoCfg = null;
-    if (!isFreenet) {
-      try { demoCfg = (await (await fetch((serverUrl || '') + '/api/config')).json()).demo || null; } catch (_) { }
+    let demoCfg = null, demoReadyPromise = Promise.resolve(null);
+    function maybeAutoDemoLogin() {
+      if (demoCfg && new URLSearchParams(location.search).has('demo') && !isAuthenticated) demoLogin();
     }
-    if (demoCfg) document.getElementById('demo-row').classList.remove('hidden');
+    if (!isFreenet) {
+      demoReadyPromise = fetch((serverUrl || '') + '/api/config')
+        .then(r => r.ok ? r.json() : null)
+        .then(j => {
+          demoCfg = j?.demo || null;
+          if (demoCfg) {
+            document.getElementById('demo-row')?.classList.remove('hidden');
+            maybeAutoDemoLogin();
+          }
+          return demoCfg;
+        })
+        .catch(() => null);
+    }
     function demoLogin() {
       if (!demoCfg) return;
       document.getElementById('user-input').value = demoCfg.user;
@@ -9023,7 +9275,7 @@ print("Welcome to Orto!")
       };
     }
     window.serverConfig = serverConfig;
-    Object.assign(window, { openGarden, openMedia, mediaTabSet, mediaPlay, suggestTagsForNote, suggestEmojiForNote, openFiles, filesUpload, filesDownload, filesDelete, filesShare, filesPick, noteAttach, filesNewGroup, filesRenameGroup, filesDeleteGroup, filesMove, photoOpen, shareNoteLink, openSettings, openSpaces, copyToSpace });
+    Object.assign(window, { openGarden, openMedia, mediaTabSet, mediaSearch, mediaPlay, suggestTagsForNote, suggestEmojiForNote, openFiles, filesUpload, filesDownload, filesDelete, filesShare, filesPick, noteAttach, filesNewGroup, filesRenameGroup, filesDeleteGroup, filesMove, photoOpen, shareNoteLink, openSettings, openSpaces, copyToSpace });
 
     Object.assign(window, { openBookmarks, bmSearch, bmPickFolder, bmAdd, bmImport, bmDelete, bmEdit, bmRenameFolder, bmDeleteFolder, bmExport });
 
@@ -9033,6 +9285,9 @@ print("Welcome to Orto!")
     const tasks = {};
     let tasksMode = false, taskQuery = '', taskPriorityFilter = '';
     let currentTaskLinks = [];
+    let tasksRenderTimer = null, gardenRenderTimer = null;
+    const scheduleTasksRender = () => { if (!tasksMode || tasksRenderTimer) return; tasksRenderTimer = setTimeout(() => { tasksRenderTimer = null; if (tasksMode) renderTasks(); }, 60); };
+    const scheduleGardenRender = () => { if (!gardenOpen() || gardenRenderTimer) return; gardenRenderTimer = setTimeout(() => { gardenRenderTimer = null; if (gardenOpen()) renderGarden(); }, 80); };
 
     const KANBAN_COLS = [
       { id: 'todo', title: 'To Do', icon: 'ti-circle' },
@@ -9060,15 +9315,15 @@ print("Welcome to Orto!")
           tasksCache.set(soul, tsk.title, tsk);
         }
         document.getElementById('count-tasks').textContent = Object.values(tasks).filter(x => !x.trash).length;
-        if (tasksMode) renderTasks();
-        if (gardenOpen()) renderGarden();
+        scheduleTasksRender();
+        scheduleGardenRender();
         renderNoteEvents();
-        renderApp();
-      });
+        triggerRender();
+      }, tasksCache.fresh);
     }
 
     function openTasks() {
-      closeCalendar(); if (typeof closeProjects === 'function') closeProjects(); closeBlog(); closeBookmarks(); closeFiles(); closeContacts(); closeSecrets(); closeFeeds(); closeGarden(); closeMedia();
+      closeAllViews();
       tasksMode = true;
       document.body.classList.add('tasks-mode');
       document.querySelectorAll('.sidebar-nav .nav-item').forEach(el => el.classList.remove('active'));
@@ -9081,8 +9336,6 @@ print("Welcome to Orto!")
       tasksMode = false;
       document.body.classList.remove('tasks-mode');
       document.getElementById('nav-tasks')?.classList.remove('active');
-      if (typeof closeProjects === 'function' && !projectsMode) { /* closed elsewhere */ }
-      else if (typeof closeProjects === 'function') closeProjects();
     }
 
     // ── Garden: a living picture of the workspace. Nothing is stored: every render is computed from the other apps.
@@ -9127,7 +9380,7 @@ print("Welcome to Orto!")
     const gdRock = (x, y, s) => `<g transform="translate(${x} ${y}) scale(${s})"><ellipse rx="14" ry="9" fill="#8d8f94"/><ellipse cx="-4" cy="-3" rx="5" ry="2.5" fill="#b9bbc0"/><path d="M-6 3Q0 6 8 2" stroke="#6b6d72" fill="none"/></g>`;
     const gdFallen = (x, y, a, c) => `<g transform="translate(${x} ${y}) rotate(${a})"><path d="M0 0C4-6 12-6 16 0C12 6 4 6 0 0Z" fill="${c}"/><path d="M0 0H14" stroke="#7a4a1a" stroke-width=".8"/></g>`;
     function gdTulip(ev, now) {
-      const c = ev.color || CAL_COLORS[0], dt = ev.start - now;
+      const c = safeColor(ev.color, CAL_COLORS[0]), dt = ev.start - now;
       const head = dt <= 0
         ? `<circle cy="-50" r="16" fill="${c}" opacity=".18"/><path d="M0-40C-13-41-16-55-12-62L-5-50 0-64 5-50 12-62C16-55 13-41 0-40Z" fill="${c}"/><path class="gd-spark" d="M-18-62l2 4 4 2-4 2-2 4-2-4-4-2 4-2zM18-58l1.5 3 3 1.5-3 1.5-1.5 3-1.5-3-3-1.5 3-1.5z" fill="#fff59d"/>`
         : dt < GD_DAY
@@ -9156,7 +9409,7 @@ print("Welcome to Orto!")
       plants.forEach(t => { count[kind(t)]++; if (!isDone(t) && now - (t.updatedAt || t.createdAt || now) > 14 * GD_DAY) count.weeds++; });
       const doneToday = plants.filter(t => isDone(t) && now - (t.updatedAt || 0) < GD_DAY).length;
       const notes = Object.values(localNotes).filter(n => !n.trash);
-      const lastNote = Math.max(0, ...notes.map(n => n.timestamp || 0)), notesWeek = notes.filter(n => now - (n.timestamp || 0) < 7 * GD_DAY).length;
+      const lastNote = notes.reduce((m, n) => Math.max(m, n.timestamp || 0), 0), notesWeek = notes.filter(n => now - (n.timestamp || 0) < 7 * GD_DAY).length;
       const raining = now - lastNote < GD_DAY, dry = now - lastNote > 7 * GD_DAY;
       const events = Object.entries(calEvents).map(([soul, e]) => ({ soul, ...e })).filter(e => !e.trash && (e.end ?? e.start) >= now && e.start - now < 7 * GD_DAY).sort((a, b) => a.start - b.start).slice(0, 10);
       const unread = Object.values(feeds).reduce((n, f) => n + feedUnread(f), 0);
@@ -9300,17 +9553,17 @@ print("Welcome to Orto!")
           const linksCount = (t.links || []).length;
           const linksHtml = linksCount ? `<span class="task-links-badge" title="${linksCount} linked item(s)"><i class="ti ti-link"></i>${linksCount}</span>` : '';
           const taskProj = (t.projectId && typeof projects !== 'undefined' && projects[t.projectId] && !projects[t.projectId].trash) ? projects[t.projectId] : null;
-          const projHtml = taskProj ? `<span class="note-card-project" style="--proj-color:${escapeHtml(taskProj.color || '#c4532f')}"><span class="proj-dot"></span><span>${escapeHtml(taskProj.name)}</span></span>` : '';
+          const projHtml = taskProj ? `<span class="note-card-project" style="--proj-color:${safeColor(taskProj.color, '#c4532f')}"><span class="proj-dot"></span><span>${escapeHtml(taskProj.name)}</span></span>` : '';
 
-          return `<div class="task-card ${isDone ? 'done' : ''}" draggable="true" ondragstart="taskDragStart(event, '${t.soul}')" onclick="taskEdit('${t.soul}')">
+          return `<div class="task-card ${isDone ? 'done' : ''}" draggable="true" data-soul="${escapeHtml(t.soul)}" ondragstart="taskDragStart(event, this.dataset.soul)" ondragend="this.classList.remove('dragging')" onclick="taskEdit(this.dataset.soul)">
             <div class="task-card-header">
-              <span class="task-check" onclick="taskToggleDone('${t.soul}', event)" title="${isDone ? 'Mark incomplete' : 'Mark done'}">
+              <span class="task-check" onclick="taskToggleDone(this.closest('.task-card').dataset.soul, event)" title="${isDone ? 'Mark incomplete' : 'Mark done'}">
                 <i class="ti ${isDone ? 'ti-circle-check' : 'ti-circle'}"></i>
               </span>
               <span class="task-title">${escapeHtml(t.title)}</span>
               <div class="task-actions" onclick="event.stopPropagation()">
-                <button class="task-btn" onclick="taskEdit('${t.soul}')" title="Edit task"><i class="ti ti-pencil"></i></button>
-                <button class="task-btn del" onclick="taskDelete('${t.soul}', event)" title="Delete task"><i class="ti ti-trash"></i></button>
+                <button class="task-btn" onclick="taskEdit(this.closest('.task-card').dataset.soul)" title="Edit task"><i class="ti ti-pencil"></i></button>
+                <button class="task-btn del" onclick="taskDelete(this.closest('.task-card').dataset.soul, event)" title="Delete task"><i class="ti ti-trash"></i></button>
               </div>
             </div>
             ${t.desc ? `<div class="task-desc">${escapeHtml(t.desc)}</div>` : ''}
@@ -9368,10 +9621,17 @@ print("Welcome to Orto!")
       if (!t) return;
       if ((t.column || t.status) === targetCol) return;
 
-      t.column = targetCol;
-      t.status = targetCol;
-      t.completedAt = (targetCol === 'done') ? Date.now() : null;
-      await taskSaveDirect(t);
+      try {
+        await taskSaveDirect({
+          ...t,
+          soul,
+          column: targetCol,
+          status: targetCol,
+          completedAt: targetCol === 'done' ? (t.completedAt || Date.now()) : null
+        });
+      } catch (err) {
+        showToast('Task save error: ' + err.message);
+      }
     }
 
     async function taskSaveDirect(t) {
@@ -9391,14 +9651,14 @@ print("Welcome to Orto!")
         completedAt: t.completedAt || null,
         trash: !!t.trash
       };
+      await os.put('tasks', soul, payload);
       tasks[soul] = { soul, ...payload, updatedAt: Date.now() };
       tasksCache.set(soul, payload.title, tasks[soul]);
-      os.put('tasks', soul, payload).catch((e) => showToast('Task save error: ' + e.message));
 
       document.getElementById('count-tasks').textContent = Object.values(tasks).filter(x => !x.trash).length;
       if (tasksMode) renderTasks();
       renderNoteEvents();
-      renderApp();
+      triggerRender();
     }
 
     async function taskToggleDone(soul, event) {
@@ -9407,11 +9667,18 @@ print("Welcome to Orto!")
       if (!t) return;
       const isDone = (t.status === 'done' || t.column === 'done');
       const nextCol = isDone ? 'todo' : 'done';
-      t.status = nextCol;
-      t.column = nextCol;
-      t.completedAt = isDone ? null : Date.now();
-      await taskSaveDirect(t);
-      showToast(isDone ? 'Task marked incomplete' : 'Task marked complete');
+      try {
+        await taskSaveDirect({
+          ...t,
+          soul,
+          status: nextCol,
+          column: nextCol,
+          completedAt: isDone ? null : Date.now()
+        });
+        showToast(isDone ? 'Task marked incomplete' : 'Task marked complete');
+      } catch (err) {
+        showToast('Task save error: ' + err.message);
+      }
     }
 
     function taskNew(initialCol = 'todo', initialLinks = [], initialProjectId = '') {
@@ -9592,7 +9859,7 @@ print("Welcome to Orto!")
         currentTaskLinks.push({ kind: 'note', soul: pickTaskSoul });
       }
 
-      const isTrash = !!(tasks[soul]?.trash);
+      const existing = soul ? tasks[soul] : null;
       const taskObj = {
         soul: soul || null,
         title,
@@ -9601,17 +9868,22 @@ print("Welcome to Orto!")
         priority: prio,
         dueDate,
         tags,
+        assignee: existing?.assignee || '',
         projectId,
         desc,
         links: currentTaskLinks,
-        createdAt: originalCreatedAt || Date.now(),
-        completedAt: col === 'done' ? Date.now() : null,
-        trash: isTrash
+        createdAt: originalCreatedAt || existing?.createdAt || Date.now(),
+        completedAt: col === 'done' ? (existing?.completedAt || Date.now()) : null,
+        trash: !!existing?.trash
       };
 
-      await taskSaveDirect(taskObj);
-      closeTaskModal();
-      showToast('Task encrypted & saved');
+      try {
+        await taskSaveDirect(taskObj);
+        closeTaskModal();
+        showToast('Task encrypted & saved');
+      } catch (err) {
+        showToast('Task save failed: ' + err.message);
+      }
     }
 
     async function taskDelete(soul, event) {
@@ -9885,11 +10157,12 @@ print("Welcome to Orto!")
       const incoming = [];
 
       for (const [id, n] of Object.entries(localNotes)) {
-        if (id === 'new' || id === selectedNoteId || !n || n.trash) continue;
-        const links = extractWikiLinksFromText(n.body || '');
-        const matched = links.some(l => l.target === selectedNoteId || (curTitleLow && l.target.toLowerCase() === curTitleLow));
-        if (!matched) continue;
-        const line = (n.body || '').split(/\r?\n/).find(ln => ln.includes('[[')) || '';
+        if (id === 'new' || id === selectedNoteId || !n || n.trash || !n.body || !n.body.includes('[[')) continue;
+        const links = extractWikiLinksFromText(n.body);
+        const matched = links.filter(l => l.target === selectedNoteId || (curTitleLow && l.target.toLowerCase() === curTitleLow));
+        if (!matched.length) continue;
+        const matchedTargets = new Set(matched.map(m => m.target.toLowerCase()));
+        const line = n.body.split(/\r?\n/).find(ln => ln.includes('[[') && extractWikiLinksFromText(ln).some(l => matchedTargets.has(l.target.toLowerCase()))) || '';
         incoming.push({ id, title: n.title || 'Untitled Note', snippet: line.trim().slice(0, 80) });
       }
 
@@ -10049,6 +10322,9 @@ print("Welcome to Orto!")
       };
     }
 
+    let projectsRenderTimer = null;
+    const scheduleProjectsRender = () => { if (!projectsMode || projectsRenderTimer) return; projectsRenderTimer = setTimeout(() => { projectsRenderTimer = null; if (projectsMode) renderProjects(); }, 60); };
+
     async function loadProjects() {
       const cached = await projectsCache.load();
       if (Object.keys(cached).length) {
@@ -10068,14 +10344,14 @@ print("Welcome to Orto!")
           projectsCache.set(soul, p.name, p);
         }
         document.getElementById('count-projects').textContent = Object.values(projects).filter(x => !x.trash).length;
-        if (projectsMode) renderProjects();
+        scheduleProjectsRender();
         renderNoteEvents();
-        renderApp();
-      });
+        triggerRender();
+      }, projectsCache.fresh);
     }
 
     function openProjects(projectSoul = null) {
-      closeCalendar(); closeBlog(); closeTasks(); closeBookmarks(); closeFiles(); closeContacts(); closeSecrets(); closeFeeds(); closeGarden(); closeMedia();
+      closeAllViews();
       projectsMode = true;
       if (projectSoul && projects[projectSoul] && !projects[projectSoul].trash) selectedProjectId = projectSoul;
       document.body.classList.add('projects-mode');
@@ -10121,14 +10397,29 @@ print("Welcome to Orto!")
 
     function renderProjectGraphSvg(projectSoul, projNotes, accentColor) {
       const SVG_NS = 'http://www.w3.org/2000/svg';
+      const safeAccent = safeColor(accentColor, '#c4532f');
       const nodesMap = new Map();
       projNotes.slice(0, 14).forEach(n => nodesMap.set(n.id, { id: n.id, title: n.title || 'Untitled Note', inProject: true }));
+
+      // Build title/soul index once for O(1) wiki-link lookups
+      const byTitle = new Map();
+      for (const [id, n] of Object.entries(localNotes)) {
+        if (id === 'new' || !n || n.trash) continue;
+        const tLow = (n.title || '').trim().toLowerCase();
+        if (tLow && !byTitle.has(tLow)) byTitle.set(tLow, { soul: id, note: n });
+      }
+      const resolveHit = (target) => {
+        const clean = String(target || '').trim();
+        if (!clean) return null;
+        if (clean !== 'new' && localNotes[clean] && !localNotes[clean].trash) return { soul: clean, note: localNotes[clean] };
+        return byTitle.get(clean.toLowerCase()) || null;
+      };
 
       const edges = [];
       for (const src of projNotes) {
         if (!nodesMap.has(src.id)) continue;
         for (const wl of extractWikiLinksFromText(src.body || '')) {
-          const hit = findNoteByTitleOrSoul(wl.target);
+          const hit = resolveHit(wl.target);
           if (!hit || hit.soul === src.id) continue;
           if (!nodesMap.has(hit.soul) && nodesMap.size < 18) {
             nodesMap.set(hit.soul, { id: hit.soul, title: hit.note.title || wl.target, inProject: false });
@@ -10178,7 +10469,7 @@ print("Welcome to Orto!")
       marker.setAttribute('orient', 'auto-start-reverse');
       const mPath = document.createElementNS(SVG_NS, 'path');
       mPath.setAttribute('d', 'M 0 1 L 8 5 L 0 9 z');
-      mPath.setAttribute('fill', accentColor || '#c4532f');
+      mPath.setAttribute('fill', safeAccent);
       mPath.setAttribute('fill-opacity', '0.75');
       marker.appendChild(mPath);
       defs.appendChild(marker);
@@ -10197,7 +10488,7 @@ print("Welcome to Orto!")
         const path = document.createElementNS(SVG_NS, 'path');
         path.setAttribute('d', `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`);
         path.setAttribute('fill', 'none');
-        path.setAttribute('stroke', accentColor || '#c4532f');
+        path.setAttribute('stroke', safeAccent);
         path.setAttribute('stroke-opacity', '0.55');
         path.setAttribute('stroke-width', '1.6');
         path.setAttribute('marker-end', 'url(#pg-arrow)');
@@ -10223,7 +10514,7 @@ print("Welcome to Orto!")
         rect.setAttribute('height', String(bh));
         rect.setAttribute('rx', '8');
         rect.setAttribute('fill', 'var(--bg-card)');
-        rect.setAttribute('stroke', nd.inProject ? (accentColor || '#c4532f') : 'var(--border-color)');
+        rect.setAttribute('stroke', nd.inProject ? safeAccent : 'var(--border-color)');
         if (!nd.inProject) rect.setAttribute('stroke-dasharray', '4 2');
         rect.setAttribute('stroke-width', nd.inProject ? '1.6' : '1.2');
         g.appendChild(rect);
@@ -10270,6 +10561,46 @@ print("Welcome to Orto!")
         selectedProjectId = filtered[0]?.soul || null;
       }
 
+      // Compute per-project counts in one O(N+T+E+P) pass instead of scanning all collections per project
+      const countsMap = new Map();
+      const bumpCount = (pid, fn) => {
+        if (!pid) return;
+        let c = countsMap.get(pid);
+        if (!c) { c = { notes: 0, openTasks: 0, totalTasks: 0, events: 0, noteIds: new Set(), taskIds: new Set(), eventIds: new Set() }; countsMap.set(pid, c); }
+        fn(c);
+      };
+      for (const p of filtered) {
+        bumpCount(p.soul, (c) => {
+          for (const l of (p.links || [])) {
+            if (l.kind === 'note' && localNotes[l.soul] && !localNotes[l.soul].trash && !c.noteIds.has(l.soul)) { c.noteIds.add(l.soul); c.notes++; }
+            else if (l.kind === 'task' && tasks[l.soul] && !tasks[l.soul].trash && !c.taskIds.has(l.soul)) {
+              c.taskIds.add(l.soul); c.totalTasks++;
+              if (tasks[l.soul].status !== 'done' && tasks[l.soul].column !== 'done') c.openTasks++;
+            }
+            else if (l.kind === 'event' && calEvents[l.soul] && !calEvents[l.soul].trash && !c.eventIds.has(l.soul)) { c.eventIds.add(l.soul); c.events++; }
+          }
+        });
+      }
+      const addItemToProjectCounts = (id, item, kind) => {
+        if (!item || item.trash) return;
+        const pids = new Set();
+        if (item.projectId) pids.add(item.projectId);
+        for (const l of (item.links || [])) if (l.kind === 'project' && l.soul) pids.add(l.soul);
+        for (const pid of pids) {
+          bumpCount(pid, (c) => {
+            if (kind === 'note' && !c.noteIds.has(id)) { c.noteIds.add(id); c.notes++; }
+            else if (kind === 'task' && !c.taskIds.has(id)) {
+              c.taskIds.add(id); c.totalTasks++;
+              if (item.status !== 'done' && item.column !== 'done') c.openTasks++;
+            }
+            else if (kind === 'event' && !c.eventIds.has(id)) { c.eventIds.add(id); c.events++; }
+          });
+        }
+      };
+      for (const [id, n] of Object.entries(localNotes)) if (id !== 'new') addItemToProjectCounts(id, n, 'note');
+      for (const [id, t] of Object.entries(tasks)) addItemToProjectCounts(id, t, 'task');
+      for (const [id, ev] of Object.entries(calEvents)) addItemToProjectCounts(id, ev, 'event');
+
       listEl.replaceChildren();
       if (filtered.length === 0) {
         const empty = document.createElement('div');
@@ -10277,9 +10608,10 @@ print("Welcome to Orto!")
         empty.textContent = all.length ? 'No projects match this filter.' : 'No projects yet.';
         listEl.appendChild(empty);
       } else {
+        const frag = document.createDocumentFragment();
         filtered.forEach(p => {
-          const items = itemsForProject(p.soul);
-          const color = p.color || '#c4532f';
+          const cnt = countsMap.get(p.soul) || { notes: 0, openTasks: 0, totalTasks: 0, events: 0 };
+          const color = safeColor(p.color, '#c4532f');
           const status = (p.status || 'active').toLowerCase();
           const card = document.createElement('div');
           card.className = 'project-list-card' + (p.soul === selectedProjectId ? ' active' : '');
@@ -10288,18 +10620,19 @@ print("Welcome to Orto!")
 
           card.innerHTML = `
             <div class="project-card-top">
-              <div class="project-card-name"><span class="proj-dot" style="--proj-color:${escapeHtml(color)}"></span><span>${escapeHtml(p.name)}</span></div>
+              <div class="project-card-name"><span class="proj-dot" style="--proj-color:${color}"></span><span>${escapeHtml(p.name)}</span></div>
               <span class="proj-status-badge proj-status-${escapeHtml(status)}">${escapeHtml(PROJECT_STATUS_LABEL[status] || status)}</span>
             </div>
             ${p.desc ? `<div class="project-card-desc">${escapeHtml(p.desc)}</div>` : ''}
             <div class="project-card-counts">
-              <span><i class="ti ti-notes"></i> ${items.notes.length} notes</span>
-              <span><i class="ti ti-checkbox"></i> ${items.tasks.filter(t => t.status !== 'done' && t.column !== 'done').length}/${items.tasks.length} tasks</span>
-              ${items.events.length ? `<span><i class="ti ti-calendar"></i> ${items.events.length}</span>` : ''}
+              <span><i class="ti ti-notes"></i> ${cnt.notes} notes</span>
+              <span><i class="ti ti-checkbox"></i> ${cnt.openTasks}/${cnt.totalTasks} tasks</span>
+              ${cnt.events ? `<span><i class="ti ti-calendar"></i> ${cnt.events}</span>` : ''}
             </div>
           `;
-          listEl.appendChild(card);
+          frag.appendChild(card);
         });
+        listEl.appendChild(frag);
       }
 
       detailEl.replaceChildren();
@@ -10318,17 +10651,18 @@ print("Welcome to Orto!")
       }
 
       const items = itemsForProject(cur.soul);
-      const color = cur.color || '#c4532f';
+      const color = safeColor(cur.color, '#c4532f');
       const status = (cur.status || 'active').toLowerCase();
       const tags = Array.isArray(cur.tags) ? cur.tags : [];
       const dueStr = cur.dueDate ? new Date(Number(cur.dueDate)).toLocaleDateString(navigator.language || 'en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
 
       const hero = document.createElement('div');
       hero.className = 'project-hero';
+      hero.dataset.soul = cur.soul;
       hero.innerHTML = `
         <div>
           <div class="project-hero-title">
-            <span class="proj-dot" style="width:12px;height:12px;--proj-color:${escapeHtml(color)}"></span>
+            <span class="proj-dot" style="width:12px;height:12px;--proj-color:${color}"></span>
             <span>${escapeHtml(cur.name)}</span>
           </div>
           <div class="project-hero-meta">
@@ -10339,12 +10673,12 @@ print("Welcome to Orto!")
           ${cur.desc ? `<p style="margin-top:10px;font-size:14px;color:var(--text-secondary);line-height:1.55;max-width:720px;">${escapeHtml(cur.desc)}</p>` : ''}
         </div>
         <div class="project-hero-actions">
-          <button class="cal-btn primary" onclick="projCreateNote('${escapeHtml(cur.soul)}')"><i class="ti ti-note"></i> New Note</button>
-          <button class="cal-btn" onclick="projLinkNoteModal('${escapeHtml(cur.soul)}')"><i class="ti ti-link-plus"></i> Link Note</button>
-          <button class="cal-btn" onclick="projCreateTask('${escapeHtml(cur.soul)}')"><i class="ti ti-checkbox"></i> New Task</button>
-          <button class="cal-btn" onclick="projCreateEvent('${escapeHtml(cur.soul)}')"><i class="ti ti-calendar-plus"></i> New Event</button>
-          <button class="cal-btn" onclick="projEdit('${escapeHtml(cur.soul)}')"><i class="ti ti-pencil"></i> Edit</button>
-          <button class="cal-btn" style="color:var(--bear-red);" onclick="projDelete('${escapeHtml(cur.soul)}')"><i class="ti ti-trash"></i></button>
+          <button class="cal-btn primary" onclick="projCreateNote(this.closest('.project-hero').dataset.soul)"><i class="ti ti-note"></i> New Note</button>
+          <button class="cal-btn" onclick="projLinkNoteModal(this.closest('.project-hero').dataset.soul)"><i class="ti ti-link-plus"></i> Link Note</button>
+          <button class="cal-btn" onclick="projCreateTask(this.closest('.project-hero').dataset.soul)"><i class="ti ti-checkbox"></i> New Task</button>
+          <button class="cal-btn" onclick="projCreateEvent(this.closest('.project-hero').dataset.soul)"><i class="ti ti-calendar-plus"></i> New Event</button>
+          <button class="cal-btn" onclick="projEdit(this.closest('.project-hero').dataset.soul)"><i class="ti ti-pencil"></i> Edit</button>
+          <button class="cal-btn" style="color:var(--bear-red);" onclick="projDelete(this.closest('.project-hero').dataset.soul)"><i class="ti ti-trash"></i></button>
         </div>
       `;
       detailEl.appendChild(hero);
@@ -10352,7 +10686,7 @@ print("Welcome to Orto!")
       const graphCard = document.createElement('div');
       graphCard.className = 'project-graph-card';
       graphCard.innerHTML = `<div class="project-graph-head">
-        <span><i class="ti ti-hierarchy-2" style="color:${escapeHtml(color)};margin-right:6px;"></i>Knowledge Graph <small style="color:var(--text-muted);font-weight:400;">([[Wiki-Links]] across project notes)</small></span>
+        <span><i class="ti ti-hierarchy-2" style="color:${color};margin-right:6px;"></i>Knowledge Graph <small style="color:var(--text-muted);font-weight:400;">([[Wiki-Links]] across project notes)</small></span>
         <span style="font-size:12px;color:var(--text-muted);">${items.notes.length} notes · ${items.tasks.length} tasks · ${items.events.length} events</span>
       </div>`;
       const svgEl = renderProjectGraphSvg(cur.soul, items.notes, color);
@@ -10373,9 +10707,10 @@ print("Welcome to Orto!")
       // Notes section
       const notesSec = document.createElement('div');
       notesSec.className = 'project-section-card';
+      notesSec.dataset.soul = cur.soul;
       notesSec.innerHTML = `<div class="project-section-head">
         <span><i class="ti ti-notes" style="color:var(--bear-red);margin-right:6px;"></i>Notes (${items.notes.length})</span>
-        <button class="cal-btn" style="padding:3px 9px;font-size:12px;" onclick="projCreateNote('${escapeHtml(cur.soul)}')"><i class="ti ti-plus"></i> Add</button>
+        <button class="cal-btn" style="padding:3px 9px;font-size:12px;" onclick="projCreateNote(this.closest('.project-section-card').dataset.soul)"><i class="ti ti-plus"></i> Add</button>
       </div>`;
       if (items.notes.length === 0) {
         const p = document.createElement('p');
@@ -10384,16 +10719,17 @@ print("Welcome to Orto!")
         notesSec.appendChild(p);
       } else {
         items.notes.forEach(n => {
-          const linkCount = extractWikiLinksFromText(n.body || '').length;
+          const linkCount = n.body && n.body.includes('[[') ? extractWikiLinksFromText(n.body).length : 0;
           const row = document.createElement('div');
           row.className = 'project-item-row';
+          row.dataset.id = n.id;
           row.onclick = () => openLinkedNote(n.id);
           row.innerHTML = `
             <div class="project-item-main">
               <div class="project-item-title">${n.pinned ? '<i class="ti ti-pin-filled" style="color:var(--bear-red);font-size:12px;margin-right:4px;"></i>' : ''}${escapeHtml(n.title || 'Untitled Note')}</div>
               <div class="project-item-sub">${formatRelativeDate(n.timestamp)}${linkCount ? ` · ${linkCount} [[link]]${linkCount > 1 ? 's' : ''}` : ''}</div>
             </div>
-            <button class="ev-link-x" title="Remove from project" onclick="event.stopPropagation();projUnlinkItem('${escapeHtml(cur.soul)}', 'note', '${escapeHtml(n.id)}')">&times;</button>
+            <button class="ev-link-x" title="Remove from project" onclick="event.stopPropagation();projUnlinkItem(this.closest('.project-section-card').dataset.soul, 'note', this.closest('.project-item-row').dataset.id)">&times;</button>
           `;
           notesSec.appendChild(row);
         });
@@ -10403,9 +10739,10 @@ print("Welcome to Orto!")
       // Tasks section
       const tasksSec = document.createElement('div');
       tasksSec.className = 'project-section-card';
+      tasksSec.dataset.soul = cur.soul;
       tasksSec.innerHTML = `<div class="project-section-head">
         <span><i class="ti ti-checkbox" style="color:var(--bear-red);margin-right:6px;"></i>Tasks (${items.tasks.length})</span>
-        <button class="cal-btn" style="padding:3px 9px;font-size:12px;" onclick="projCreateTask('${escapeHtml(cur.soul)}')"><i class="ti ti-plus"></i> Add</button>
+        <button class="cal-btn" style="padding:3px 9px;font-size:12px;" onclick="projCreateTask(this.closest('.project-section-card').dataset.soul)"><i class="ti ti-plus"></i> Add</button>
       </div>`;
       if (items.tasks.length === 0) {
         const p = document.createElement('p');
@@ -10417,16 +10754,17 @@ print("Welcome to Orto!")
           const isDone = (t.status === 'done' || t.column === 'done');
           const row = document.createElement('div');
           row.className = 'project-item-row';
+          row.dataset.soul = t.soul;
           row.onclick = () => taskEdit(t.soul);
           row.innerHTML = `
-            <span onclick="event.stopPropagation();taskToggleDone('${escapeHtml(t.soul)}', event)" style="color:${isDone ? 'var(--text-muted)' : 'var(--bear-red)'};cursor:pointer;" title="${isDone ? 'Mark incomplete' : 'Mark done'}">
+            <span onclick="event.stopPropagation();taskToggleDone(this.closest('.project-item-row').dataset.soul, event)" style="color:${isDone ? 'var(--text-muted)' : 'var(--bear-red)'};cursor:pointer;" title="${isDone ? 'Mark incomplete' : 'Mark done'}">
               <i class="ti ${isDone ? 'ti-circle-check' : 'ti-circle'}"></i>
             </span>
             <div class="project-item-main">
               <div class="project-item-title" style="${isDone ? 'text-decoration:line-through;color:var(--text-muted);' : ''}">${escapeHtml(t.title)}</div>
               <div class="project-item-sub">${escapeHtml(t.priority || 'medium')}${t.dueDate ? ' · ' + escapeHtml(new Date(Number(t.dueDate)).toLocaleDateString(navigator.language || 'en-US', { month: 'short', day: 'numeric' })) : ''}</div>
             </div>
-            <button class="ev-link-x" title="Remove from project" onclick="event.stopPropagation();projUnlinkItem('${escapeHtml(cur.soul)}', 'task', '${escapeHtml(t.soul)}')">&times;</button>
+            <button class="ev-link-x" title="Remove from project" onclick="event.stopPropagation();projUnlinkItem(this.closest('.project-section-card').dataset.soul, 'task', this.closest('.project-item-row').dataset.soul)">&times;</button>
           `;
           tasksSec.appendChild(row);
         });
@@ -10436,9 +10774,10 @@ print("Welcome to Orto!")
       // Events section
       const eventsSec = document.createElement('div');
       eventsSec.className = 'project-section-card';
+      eventsSec.dataset.soul = cur.soul;
       eventsSec.innerHTML = `<div class="project-section-head">
         <span><i class="ti ti-calendar-event" style="color:var(--bear-red);margin-right:6px;"></i>Calendar Events (${items.events.length})</span>
-        <button class="cal-btn" style="padding:3px 9px;font-size:12px;" onclick="projCreateEvent('${escapeHtml(cur.soul)}')"><i class="ti ti-plus"></i> Add</button>
+        <button class="cal-btn" style="padding:3px 9px;font-size:12px;" onclick="projCreateEvent(this.closest('.project-section-card').dataset.soul)"><i class="ti ti-plus"></i> Add</button>
       </div>`;
       if (items.events.length === 0) {
         const p = document.createElement('p');
@@ -10449,13 +10788,14 @@ print("Welcome to Orto!")
         eventsSec.append(...items.events.map(ev => {
           const row = document.createElement('div');
           row.className = 'project-item-row';
+          row.dataset.soul = ev.soul;
           row.onclick = () => calEditEvent(ev.soul);
           row.innerHTML = `
             <div class="project-item-main">
               <div class="project-item-title">${escapeHtml(ev.title)}</div>
               <div class="project-item-sub">${escapeHtml(fmtDate(ev.start))}${ev.allDay ? ' (All day)' : ' ' + escapeHtml(fmtTime(ev.start))}${ev.location ? ' · ' + escapeHtml(ev.location) : ''}</div>
             </div>
-            <button class="ev-link-x" title="Remove from project" onclick="event.stopPropagation();projUnlinkItem('${escapeHtml(cur.soul)}', 'event', '${escapeHtml(ev.soul)}')">&times;</button>
+            <button class="ev-link-x" title="Remove from project" onclick="event.stopPropagation();projUnlinkItem(this.closest('.project-section-card').dataset.soul, 'event', this.closest('.project-item-row').dataset.soul)">&times;</button>
           `;
           return row;
         }));
@@ -10697,12 +11037,21 @@ print("Welcome to Orto!")
           p.links = p.links.filter(l => !(l.kind === kind && l.soul === soul));
           projectsCache.set(projectSoul, p.name, p);
         }
-        if (kind === 'note' && localNotes[soul] && localNotes[soul].projectId === projectSoul) {
-          localNotes[soul].projectId = '';
-        } else if (kind === 'task' && tasks[soul] && tasks[soul].projectId === projectSoul) {
-          tasks[soul].projectId = '';
-        } else if (kind === 'event' && calEvents[soul] && calEvents[soul].projectId === projectSoul) {
-          calEvents[soul].projectId = '';
+        const stripProjLink = (item) => {
+          if (!item) return;
+          if (item.projectId === projectSoul) item.projectId = '';
+          if (Array.isArray(item.links)) item.links = item.links.filter(l => !(l.kind === 'project' && l.soul === projectSoul));
+        };
+        if (kind === 'note' && localNotes[soul]) {
+          const cur = localNotes[soul];
+          stripProjLink(cur);
+          notesCache.set(soul, JSON.stringify([cur.title, cur.body, cur.cat || '', !!cur.pinned, !!cur.trash, cur.projectId || '', cur.timestamp]), cur);
+        } else if (kind === 'task' && tasks[soul]) {
+          stripProjLink(tasks[soul]);
+          tasksCache.set(soul, tasks[soul].title, tasks[soul]);
+        } else if (kind === 'event' && calEvents[soul]) {
+          stripProjLink(calEvents[soul]);
+          calCache.set(soul, calEvents[soul].title, calEvents[soul]);
         }
         renderProjects();
         renderNoteEvents();
@@ -10731,7 +11080,6 @@ print("Welcome to Orto!")
       openNoteLinkPicker, openWikiLinkTarget, assignProjectForActiveNote
     });
 
-    if (demoCfg && new URLSearchParams(location.search).has('demo')) demoLogin(); // e.g. https://my-server/?demo
     if (hasServiceWorker()) {
       try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (_) {}
     }
@@ -10763,17 +11111,16 @@ print("Welcome to Orto!")
       editorTextareaEl.addEventListener('blur', () => { delete editorTextareaEl.dataset.focused; });
     }
 
-    // Flush notes on page hide / tab close
-    window.addEventListener('beforeunload', () => {
-      if (selectedNoteId && isEditMode) {
+    // Flush pending debounced note save on page hide / tab close (once per pending edit)
+    const flushPendingNoteOnExit = () => {
+      if (selectedNoteId && isEditMode && autoSaveTimeout) {
+        clearTimeout(autoSaveTimeout);
+        autoSaveTimeout = null;
         saveActiveNote(true);
       }
-    });
-    window.addEventListener('pagehide', () => {
-      if (selectedNoteId && isEditMode) {
-        saveActiveNote(true);
-      }
-    });
+    };
+    window.addEventListener('beforeunload', flushPendingNoteOnExit);
+    window.addEventListener('pagehide', flushPendingNoteOnExit);
 
     // Check Viso callback or saved Freenet identity on page load (executed at the very end when all components and caches are ready)
     const urlParams = new URLSearchParams(location.search);
@@ -10784,6 +11131,11 @@ print("Welcome to Orto!")
       await window.restoreFromHash();
     }
 
+    if (urlParams.has('demo')) {
+      safeStore.removeItem('orto_locked');
+      demoReadyPromise.then(() => maybeAutoDemoLogin());
+    }
+
     const isLocked = safeStore.getItem('orto_locked') === '1';
 
     if (urlParams.get('viso') === 'ok' && urlParams.has('pk')) {
@@ -10791,11 +11143,12 @@ print("Welcome to Orto!")
       const esk = (hashStr.match(/(?:^|[#&])esk=([0-9a-fA-F.]+)/) || [])[1];
       let skMatch = null, skErr = null;
       if (esk) { try { skMatch = await visoOpenEsk(esk, urlParams.get('challenge')); } catch (err) { skErr = err; } }
-      const sk = skMatch || safeStore.getItem('orto_freenet_secret') || (await nodeRead(NODE_SECRET));
+      const sk = skMatch || (skErr ? null : (safeStore.getItem('orto_freenet_secret') || (await nodeRead(NODE_SECRET))));
       const q = new URLSearchParams(location.search);
       try { history.replaceState(null, '', appUrl()); } catch (_) {}
       try {
-        if (!sk) throw new Error(skErr ? skErr.message : 'the key was not returned during sign-in, please try again');
+        if (skErr) throw skErr;
+        if (!sk) throw new Error('the key was not returned during sign-in, please try again');
         await loginWithFreenetKey(sk, await verifyVisoCallback(q, sk));
       } catch (err) {
         alert('Viso sign-in failed: ' + err.message);
@@ -10813,6 +11166,7 @@ print("Welcome to Orto!")
       if (isFreenet) {
         const hashMatch = hashStr.match(/#sk=([0-9a-fA-F]{64})/);
         let sk = hashMatch ? hashMatch[1] : null;
+        if (hashMatch) { try { history.replaceState(null, '', appUrl()); } catch (_) {} }
         await restoreFromNode(!!sk); // page storage may be empty: take the key and Viso sign-in the node kept
         if (!sk) {
           sk = safeStore.getItem('orto_freenet_secret');

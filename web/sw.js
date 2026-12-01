@@ -73,8 +73,8 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || u.origin !== location.origin || u.pathname.includes('/api/')) return;
   const cacheable = !/^\/(?:admin|s\/|blog\/)/.test(u.pathname);
   e.respondWith(fetch(e.request).then(async (r) => {
-    if (r.status === 200 && cacheable) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
+    if (r.status === 200 && cacheable) { const copy = r.clone(); e.waitUntil(caches.open(CACHE).then(c => c.put(e.request, copy)).catch(() => {})); }
     if (r.status >= 500) { const hit = await caches.match(e.request); if (hit) return hit; }
     return r;
-  }).catch(() => caches.match(e.request)));
+  }).catch(async () => (await caches.match(e.request)) || new Response('Offline', { status: 503, statusText: 'Service Unavailable' })));
 });

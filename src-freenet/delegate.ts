@@ -10,28 +10,68 @@ import {
 import { blake3 } from "@noble/hashes/blake3.js";
 
 const TIMEOUT_MS = 8000;
+const CONNECT_TIMEOUT_MS = 6000;
 let waiters: { resolve(r: DelegateResponse): void; reject(e: Error): void }[] = [];
 let apiP: Promise<FreenetWsApi> | undefined;
+let activeWs: { close(): void } | undefined;
 let chain: Promise<unknown> = Promise.resolve();
 let key: Promise<DelegateKeyT> | undefined;
+
+function dropSocket(reason = "socket closed") {
+  const ws = activeWs;
+  activeWs = undefined;
+  apiP = undefined;
+  key = undefined;
+  if (ws) {
+    try { ws.close(); } catch (_) {}
+  }
+  waiters.splice(0).forEach((w) => w.reject(new Error(reason)));
+}
 
 function api(): Promise<FreenetWsApi> {
   return (apiP ??= new Promise((resolve, reject) => {
     const loc = globalThis.location;
-    if (!loc) return reject(new Error("Freenet delegate requires a browser location"));
+    if (!loc) {
+      apiP = undefined;
+      return reject(new Error("Freenet delegate requires a browser location"));
+    }
     const onNode = loc.port === "7509" || loc.pathname.includes("/v1/contract/");
     const url = new URL(`${loc.protocol === "https:" ? "wss" : "ws"}://${onNode ? loc.host : "127.0.0.1:7509"}/v1/contract/command`);
-    const a: FreenetWsApi = new FreenetWsApi(url, {
+    let settled = false;
+    let a: FreenetWsApi;
+    const connectTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      dropSocket("delegate connect timeout");
+      reject(new Error("delegate connect timeout"));
+    }, CONNECT_TIMEOUT_MS);
+    const token = new URLSearchParams(loc.search).get("authToken") || undefined;
+    a = new FreenetWsApi(url, {
       onContractPut() {}, onContractGet() {}, onContractUpdate() {}, onContractUpdateNotification() {}, onContractNotFound() {},
       onDelegateResponse: (r) => waiters.shift()?.resolve(r), // replies carry no id: one request at a time
-      onErr: (e) => console.warn("[Freenet delegate]", e?.cause ?? e),
-      onOpen: () => resolve(a),
+      onErr: (e) => {
+        const msg = String(e?.cause ?? e ?? "delegate error");
+        console.warn("[Freenet delegate]", msg);
+        waiters.shift()?.reject(new Error(msg));
+      },
+      onOpen: () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(connectTimer);
+        resolve(a);
+      },
       onClose: () => {
+        clearTimeout(connectTimer);
+        activeWs = undefined;
         apiP = key = undefined;
         waiters.splice(0).forEach((w) => w.reject(new Error("socket closed")));
-        reject(new Error("socket closed"));
+        if (!settled) {
+          settled = true;
+          reject(new Error("socket closed"));
+        }
       },
-    }, new URLSearchParams(loc.search).get("authToken") ?? "");
+    }, token);
+    activeWs = (a as unknown as { ws?: { close(): void } }).ws;
   }));
 }
 
@@ -44,10 +84,22 @@ function send(req: DelegateRequest): Promise<DelegateResponse> {
       waiters.push(w);
       t = setTimeout(() => {
         const i = waiters.indexOf(w);
-        if (i >= 0) { waiters.splice(i, 1); reject(new Error("delegate timeout")); }
+        if (i >= 0) {
+          waiters.splice(i, 1);
+          reject(new Error("delegate timeout"));
+          // Close WS so a late response from the timed-out request cannot desynchronize future replies.
+          dropSocket("delegate timeout");
+        }
       }, TIMEOUT_MS);
+      try {
+        client.sendRequest(new ClientRequestT(ClientRequestType.DelegateRequest, req));
+      } catch (err) {
+        clearTimeout(t);
+        const idx = waiters.indexOf(w);
+        if (idx >= 0) waiters.splice(idx, 1);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     }).finally(() => clearTimeout(t));
-    client.sendRequest(new ClientRequestT(ClientRequestType.DelegateRequest, req));
     return reply;
   };
   const p = chain.then(run);
