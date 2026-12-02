@@ -6409,15 +6409,19 @@
       const kp = await crypto.subtle.generateKey('X25519', true, ['deriveBits']);
       const jwkStr = JSON.stringify(await crypto.subtle.exportKey('jwk', kp.privateKey));
       safeStore.setItem('orto_viso_epriv', jwkStr);
-      if (typeof nodeKeepSoon === 'function') await nodeKeepSoon(eprivKey, jwkStr);
+      const kept = typeof nodeKeepSoon === 'function' ? await nodeKeepSoon(eprivKey, jwkStr, 25000) : false;
+      let pageKeeps = false; // a sandboxed Freenet page has no localStorage and window.name dies with the redirect
+      try { pageKeeps = localStorage.getItem('orto_viso_epriv') === jwkStr; } catch (_) {}
+      if (!kept && !pageKeeps) throw new Error('the Freenet node did not save the sign-in key, please try again');
       return visoHex(await crypto.subtle.exportKey('raw', kp.publicKey));
     }
     async function visoOpenEsk(esk, challenge) {
       const eprivKey = typeof NODE_VISO_EPRIV === 'string' ? NODE_VISO_EPRIV : 'orto-viso-epriv';
       let raw = safeStore.getItem('orto_viso_epriv');
       safeStore.removeItem('orto_viso_epriv'); // single use
-      if (!raw && typeof nodeRead === 'function') raw = await nodeRead(eprivKey);
-      if (typeof nodeKeep === 'function') void nodeKeep(eprivKey, '');
+      // first delegate call on a fresh page connects and registers before reading: give it time, and keep the node copy until we have it
+      if (!raw && typeof nodeRead === 'function') raw = await nodeRead(eprivKey, 25000);
+      if (raw && typeof nodeKeep === 'function') void nodeKeep(eprivKey, '');
       const jwk = JSON.parse(raw || 'null');
       if (!jwk) throw new Error('no pending Viso key, please start the sign-in again');
       // the persona signed `wd1.<app key>.<nonce>`; our epk is that nonce, so the signature covers it, and the challenge is the AEAD AAD
