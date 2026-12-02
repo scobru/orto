@@ -20,7 +20,7 @@ try {
     const block = src.split('// viso-esk:begin')[1].split('// viso-esk:end')[0];
     const store = new Map();
     const safeStore = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
-    const { visoNewEpk, visoOpenEsk } = new Function('safeStore', 'crypto', block + '; return { visoNewEpk, visoOpenEsk };')(safeStore, globalThis.crypto);
+    const { visoNewEpk, visoOpenEsk } = new Function('safeStore', 'crypto', 'localStorage', block + '; return { visoNewEpk, visoOpenEsk };')(safeStore, globalThis.crypto, safeStore); // page storage that survives navigation
     const hexOf = (b) => Buffer.from(b).toString('hex');
     // Viso side, as the Rust seal_app_secret does it
     const ourEpk = await visoNewEpk();
@@ -50,14 +50,15 @@ try {
     // Sandbox navigation resets safeStore (window.name/localStorage), so the one-time private key must survive via identity delegate fallback
     const dStore = new Map();
     const { visoNewEpk: epkWithDel, visoOpenEsk: openWithDel } = new Function(
-      'safeStore', 'crypto', 'nodeKeepSoon', 'nodeKeep', 'nodeRead', 'NODE_VISO_EPRIV',
+      'safeStore', 'crypto', 'nodeKeepSoon', 'nodeKeep', 'nodeRead', 'NODE_VISO_EPRIV', 'localStorage',
       block + '; return { visoNewEpk, visoOpenEsk };'
     )(
       safeStore, globalThis.crypto,
       async (k, v) => { dStore.set(k, v); return true; },
       async (k, v) => { if (v) dStore.set(k, v); else dStore.delete(k); return true; },
       async (k) => dStore.get(k) ?? null,
-      'orto-viso-epriv'
+      'orto-viso-epriv',
+      { getItem() { throw new Error('sandboxed'); } }
     );
     const dEpk = await epkWithDel();
     const dOurs = await crypto.subtle.importKey('raw', Buffer.from(dEpk, 'hex'), 'X25519', false, []);
@@ -71,6 +72,17 @@ try {
     assert.equal(await openWithDel(dEsk, dChallenge), secret.toString('hex'), 'opens via identity delegate when page storage was cleared');
     assert.equal(dStore.has('orto-viso-epriv'), false, 'delegate private key copy is burned after single use');
     await assert.rejects(() => openWithDel(dEsk, dChallenge), /no pending/);
+
+    // sandboxed page and the node did not keep the key: refuse to start instead of failing after the round trip to Viso
+    const { visoNewEpk: epkNoNode } = new Function('safeStore', 'crypto', 'nodeKeepSoon', 'localStorage', block + '; return { visoNewEpk };')(
+      safeStore, globalThis.crypto, async () => false, { getItem() { throw new Error('sandboxed'); } });
+    await assert.rejects(() => epkNoNode(), /did not save/);
+    // a slow read is not taken as missing, so the node copy is not burned
+    dStore.set('orto-viso-epriv', 'x'); store.clear();
+    const { visoOpenEsk: openSlow } = new Function('safeStore', 'crypto', 'nodeKeep', 'nodeRead', 'NODE_VISO_EPRIV', block + '; return { visoOpenEsk };')(
+      safeStore, globalThis.crypto, async (k, v) => { if (!v) dStore.delete(k); return true; }, async () => null, 'orto-viso-epriv');
+    await assert.rejects(() => openSlow(dEsk, dChallenge), /no pending/);
+    assert.equal(dStore.get('orto-viso-epriv'), 'x', 'node copy kept when the read came back empty');
   }
 
   console.log('1. Freenet mode: login and identity derivation');
