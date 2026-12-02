@@ -12,18 +12,34 @@
   <link rel="manifest" href="manifest.webmanifest">
   <script>
     // Single-app mode: ?app=calendar opens only that part of Orto, with its own title and installable manifest.
-    // The Viso sign-in returns to the bare app URL, so the app is kept in page storage across that round trip.
+    // The Viso sign-in returns to the bare app URL, so the app/mode is kept in page storage across that round trip.
     (() => {
-      const apps = { notes: 'Notes', calendar: 'Calendar', tasks: 'Tasks', contacts: 'Contacts', files: 'Files', secrets: 'Secrets' };
+      const apps = {
+        notes: 'Notes', tasks: 'Tasks', calendar: 'Calendar', projects: 'Projects',
+        files: 'Files', photos: 'Photos', media: 'Media', secrets: 'Secrets',
+        contacts: 'Contacts', bookmarks: 'Bookmarks', feeds: 'Feeds', blog: 'Blog', garden: 'Garden'
+      };
       const q = new URLSearchParams(location.search);
       let app = q.get('app');
-      if (!app && q.get('viso')) try { app = localStorage.getItem('orto_pending_app'); } catch (_) {}
-      if (q.get('viso')) try { localStorage.removeItem('orto_pending_app'); } catch (_) {}
-      if (!Object.hasOwn(apps, app)) return;
-      window.ORTO_APP = app;
-      document.documentElement.dataset.app = app;
-      document.title = 'Orto ' + apps[app];
-      document.querySelector('link[rel=manifest]').href = 'manifest-' + app + '.webmanifest';
+      let mode = q.get('mode');
+      if (q.get('viso')) {
+        if (!app) try { app = localStorage.getItem('orto_pending_app'); } catch (_) {}
+        if (!mode) try { mode = localStorage.getItem('orto_pending_mode'); } catch (_) {}
+        try { localStorage.removeItem('orto_pending_app'); localStorage.removeItem('orto_pending_mode'); } catch (_) {}
+      }
+      if (Object.hasOwn(apps, app)) {
+        window.ORTO_APP = app;
+        window.ORTO_BOOT_APP = app;
+        window.ORTO_INITIAL_MODE = 'app';
+        document.documentElement.dataset.app = app;
+        document.documentElement.dataset.mode = 'app';
+        document.title = 'Orto ' + apps[app];
+        document.querySelector('link[rel=manifest]').href = 'manifest-' + app + '.webmanifest';
+      } else if (mode === 'organizer') {
+        window.ORTO_INITIAL_MODE = 'organizer';
+      } else {
+        window.ORTO_INITIAL_MODE = null;
+      }
     })();
   </script>
   <meta name="theme-color" content="#1e3a2b">
@@ -220,8 +236,18 @@
     /* ── App 3-Column Layout ── */
     .dashboard-wrapper {
       display: flex;
+      flex-direction: column;
       width: 100%;
       height: 100%;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .dashboard-body {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      width: 100%;
       position: relative;
       overflow: hidden;
     }
@@ -370,6 +396,11 @@
 
     html[data-app] .sidebar-nav > :not(.app-keep) { display: none !important; }
     html[data-app]:not([data-app=notes]) .mac-dot-zoom { visibility: hidden; } /* New Note would leave the single app */
+    html[data-app]:not([data-app="notes"]) #sidebar { display: none !important; }
+    html[data-app]:not([data-app="notes"]) .sidebar-toggle-btn,
+    html[data-app]:not([data-app="notes"]) .mobile-menu-btn { display: none !important; }
+    html[data-mode="app"] .kanban-col { max-height: calc(100dvh - 168px); }
+    body.in-space [data-ws-app="blog"] { display: none !important; }
 
     .nav-item {
       display: flex;
@@ -3484,6 +3515,656 @@
         padding: 16px 16px 32px;
       }
     }
+
+    /* ════════════════════════════════════════════════════════════
+       WORKSPACE TOP BAR, 9-DOTS APP SWITCHER & LAUNCHER
+    ════════════════════════════════════════════════════════════ */
+    .ws-topbar {
+      display: none;
+      height: 48px;
+      padding: 0 12px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bg-list);
+      border-bottom: 1px solid var(--border-color);
+      flex-shrink: 0;
+      z-index: 200;
+      user-select: none;
+    }
+    html[data-mode="app"] .ws-topbar {
+      display: flex;
+    }
+    .ws-topbar-left,
+    .ws-topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .ws-icon-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-secondary);
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 18px;
+      flex-shrink: 0;
+      transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+    }
+    .ws-icon-btn:hover,
+    .ws-icon-btn.active {
+      background: var(--bg-card-selected);
+      color: var(--text-primary);
+    }
+    .ws-app-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-primary);
+      padding: 4px 8px 4px 4px;
+      border-radius: 9px;
+      cursor: pointer;
+      font-family: var(--font-heading);
+      font-size: 15px;
+      font-weight: 600;
+      min-width: 0;
+      transition: background var(--transition-fast);
+    }
+    .ws-app-brand:hover {
+      background: var(--bg-card-selected);
+    }
+    .ws-app-badge {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 15px;
+      color: var(--ws-accent, var(--bear-red));
+      background: color-mix(in srgb, var(--ws-accent, var(--bear-red)) 14%, transparent);
+      flex-shrink: 0;
+    }
+    .ws-app-brand span:last-child {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ws-subtabs {
+      display: inline-flex;
+      background: var(--input-bg);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .ws-subtab {
+      background: transparent;
+      border: none;
+      color: var(--text-secondary);
+      padding: 4px 10px;
+      border-radius: 6px;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background var(--transition-fast), color var(--transition-fast);
+    }
+    .ws-subtab.active {
+      background: var(--bg-card);
+      color: var(--text-primary);
+      box-shadow: var(--shadow-card);
+    }
+    .ws-space-pill,
+    .ws-mode-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      color: var(--text-primary);
+      padding: 5px 10px;
+      border-radius: 999px;
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      max-width: 180px;
+      transition: background var(--transition-fast), border-color var(--transition-fast);
+    }
+    .ws-space-pill:hover,
+    .ws-mode-btn:hover {
+      background: var(--bg-card-hover);
+      border-color: var(--text-muted);
+    }
+    .ws-space-pill span:nth-child(2) {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ws-space-badge {
+      background: var(--bear-red);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+
+    /* ── 9-Dots App Switcher Popover ── */
+    .app-switcher-popover {
+      position: fixed;
+      z-index: 1200;
+      width: min(344px, calc(100vw - 20px));
+      max-height: calc(100dvh - 76px);
+      overflow-y: auto;
+      background: var(--bg-toolbar);
+      backdrop-filter: blur(20px) saturate(180%);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      border: 1px solid var(--border-toolbar);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-toolbar);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .switcher-modes {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .switcher-mode-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-card);
+      color: var(--text-primary);
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+    }
+    .switcher-mode-btn:hover {
+      border-color: var(--bear-red);
+      background: var(--bg-card-hover);
+    }
+    .switcher-mode-btn.active {
+      background: var(--bear-red-light);
+      border-color: var(--bear-red);
+      color: var(--bear-red);
+    }
+    .switcher-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .switcher-tile {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 10px 6px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-primary);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background var(--transition-fast), border-color var(--transition-fast), transform var(--transition-fast);
+    }
+    .switcher-tile:hover {
+      background: var(--bg-card-hover);
+      border-color: var(--border-color);
+    }
+    .switcher-tile.active {
+      background: var(--bg-card-selected);
+      border-color: var(--ws-accent, var(--bear-red));
+      font-weight: 600;
+    }
+    .switcher-tile-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+      color: var(--ws-accent, var(--bear-red));
+      background: color-mix(in srgb, var(--ws-accent, var(--bear-red)) 14%, transparent);
+    }
+    .switcher-tile-label {
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* ── Launcher Home View ── */
+    .launcher-pane {
+      display: none;
+      flex: 1;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      background: var(--bg-list);
+      color: var(--text-primary);
+    }
+    body.launcher-mode #launcher-pane {
+      display: flex;
+    }
+    body.launcher-mode #sidebar,
+    body.launcher-mode .note-list-pane,
+    body.launcher-mode .editor-pane {
+      display: none !important;
+    }
+    .launcher-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 24px;
+      background: color-mix(in srgb, var(--bg-list) 88%, transparent);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--border-color);
+    }
+    .launcher-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-heading);
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+    .launcher-brand img {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      display: block;
+    }
+    .launcher-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .launcher-inner {
+      max-width: 1020px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 26px 24px 64px;
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+    body.has-player .launcher-inner {
+      padding-bottom: 100px;
+    }
+    .launcher-hero {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .launcher-greeting {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .launcher-greeting h1 {
+      font-family: var(--font-heading);
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+    .launcher-greeting span {
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .launcher-search-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .launcher-search-wrap > i.ti-search {
+      position: absolute;
+      left: 14px;
+      font-size: 17px;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+    .launcher-search-input {
+      width: 100%;
+      background: var(--bg-card);
+      color: var(--text-primary);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 12px 72px 12px 42px;
+      font: inherit;
+      font-size: 14.5px;
+      box-shadow: var(--shadow-card);
+      transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+    }
+    .launcher-search-input:focus {
+      outline: none;
+      border-color: var(--bear-red);
+      box-shadow: 0 0 0 3px var(--bear-red-light);
+    }
+    .launcher-search-kbd {
+      position: absolute;
+      right: 12px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      background: var(--input-bg);
+      border: 1px solid var(--border-color);
+      border-radius: 5px;
+      padding: 2px 6px;
+      pointer-events: none;
+    }
+    .launcher-search-clear {
+      position: absolute;
+      right: 10px;
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 15px;
+    }
+    .launcher-search-clear:hover {
+      background: var(--bg-card-selected);
+      color: var(--text-primary);
+    }
+    .launcher-search-results {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .launcher-search-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 14px;
+      background: transparent;
+      border: none;
+      border-bottom: 1px solid var(--border-list);
+      color: var(--text-primary);
+      text-align: left;
+      width: 100%;
+      cursor: pointer;
+      font: inherit;
+      transition: background var(--transition-fast);
+    }
+    .launcher-search-row:last-child {
+      border-bottom: none;
+    }
+    .launcher-search-row:hover {
+      background: var(--bg-card-hover);
+    }
+    .launcher-search-ico {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      color: var(--ws-accent, var(--bear-red));
+      background: color-mix(in srgb, var(--ws-accent, var(--bear-red)) 14%, transparent);
+      flex-shrink: 0;
+    }
+    .launcher-search-main {
+      flex: 1;
+      min-width: 0;
+    }
+    .launcher-search-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .launcher-search-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .launcher-search-kind {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--input-bg);
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+    .launcher-status-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 10px 14px;
+      box-shadow: var(--shadow-card);
+    }
+    .launcher-stats-pills,
+    .launcher-quick-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .launcher-stat-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--input-bg);
+      border: 1px solid var(--border-color);
+      color: var(--text-secondary);
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+    }
+    .launcher-stat-pill:hover {
+      border-color: var(--bear-red);
+      color: var(--text-primary);
+      background: var(--bg-card-hover);
+    }
+    .launcher-section {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .launcher-section-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      padding-left: 2px;
+    }
+    .launcher-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 12px;
+    }
+    .launcher-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 15px 16px;
+      box-shadow: var(--shadow-card);
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      cursor: pointer;
+      font: inherit;
+      color: var(--text-primary);
+      transition: transform var(--transition-fast), box-shadow var(--transition-fast), border-color var(--transition-fast), background var(--transition-fast);
+    }
+    .launcher-card:hover {
+      border-color: color-mix(in srgb, var(--ws-accent, var(--bear-red)) 55%, var(--border-color));
+      box-shadow: var(--shadow-card-hover);
+      background: var(--bg-card-hover);
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .launcher-card:hover {
+        transform: translateY(-2px);
+      }
+    }
+    .launcher-card.organizer-card {
+      border-color: color-mix(in srgb, var(--bear-red) 35%, var(--border-color));
+      background: linear-gradient(135deg, color-mix(in srgb, var(--bear-red) 7%, var(--bg-card)), var(--bg-card));
+    }
+    .launcher-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+    }
+    .launcher-card-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 11px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 21px;
+      color: var(--ws-accent, var(--bear-red));
+      background: color-mix(in srgb, var(--ws-accent, var(--bear-red)) 14%, transparent);
+      flex-shrink: 0;
+    }
+    .launcher-card-count {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      background: var(--input-bg);
+      border: 1px solid var(--border-color);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+    .launcher-card-title {
+      font-family: var(--font-heading);
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text-primary);
+      line-height: 1.25;
+    }
+    .launcher-card-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.35;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .launcher-footer-hint {
+      font-size: 12px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 6px;
+      border-top: 1px dashed var(--border-color);
+    }
+    .launcher-footer-link {
+      background: none;
+      border: none;
+      color: var(--bear-red);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      padding: 0;
+    }
+    .launcher-footer-link:hover {
+      text-decoration: underline;
+    }
+
+    @media (max-width: 768px) {
+      .ws-btn-label {
+        display: none;
+      }
+      .ws-topbar {
+        padding: 0 8px;
+        gap: 6px;
+      }
+      .ws-space-pill {
+        max-width: 120px;
+      }
+      .launcher-header {
+        padding: 10px 14px;
+      }
+      .launcher-inner {
+        padding: 18px 14px 56px;
+        gap: 16px;
+      }
+      .launcher-greeting h1 {
+        font-size: 22px;
+      }
+    }
+    @media (max-width: 560px) {
+      .launcher-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .launcher-card {
+        padding: 13px;
+        gap: 8px;
+      }
+    }
   </style>
 </head>
 
@@ -3579,6 +4260,40 @@
       <button class="mp-btn" id="mp-close" title="Close" aria-label="Close"><i class="ti ti-x"></i></button>
     </div>
 
+    <!-- Single-App Workspace Top Bar -->
+    <header id="ws-topbar" class="ws-topbar" role="banner">
+      <div class="ws-topbar-left">
+        <button type="button" class="ws-icon-btn" id="ws-apps-btn" onclick="toggleAppSwitcher(event, this)" title="Switch app or open Launcher" aria-label="Switch app"><i class="ti ti-apps"></i></button>
+        <button type="button" class="ws-app-brand" id="ws-app-brand" onclick="enterLauncher()" title="Back to Orto Launcher">
+          <span class="ws-app-badge" id="ws-app-badge"><i class="ti ti-notes"></i></span>
+          <span id="ws-app-title">Orto</span>
+        </button>
+        <div class="ws-subtabs hidden" id="ws-files-subtabs">
+          <button type="button" class="ws-subtab" id="ws-subtab-files" onclick="openSingleApp('files')">Files</button>
+          <button type="button" class="ws-subtab" id="ws-subtab-photos" onclick="openSingleApp('photos')">Photos</button>
+        </div>
+        <button type="button" class="ws-space-pill" onclick="openSpaces()" title="Switch Personal or Shared Space">
+          <i class="ti ti-users-group"></i>
+          <span id="ws-space-label">Personal</span>
+          <span class="ws-space-badge hidden" id="ws-count-spaces"></span>
+        </button>
+      </div>
+      <div class="ws-topbar-right">
+        <button type="button" class="ws-mode-btn" onclick="enterOrganizer()" title="Open full Organizer with sidebar">
+          <i class="ti ti-layout-sidebar"></i>
+          <span class="ws-btn-label">Organizer</span>
+        </button>
+        <button type="button" class="ws-icon-btn" onclick="toggleTheme()" title="Switch Light/Dark Theme" aria-label="Switch Theme"><i class="ti ti-sun-moon"></i></button>
+        <button type="button" class="ws-icon-btn" onclick="openSettings()" title="Settings" aria-label="Settings"><i class="ti ti-settings"></i></button>
+        <button type="button" class="ws-icon-btn" onclick="logout()" title="Lock Orto" aria-label="Lock Orto"><i class="ti ti-lock"></i></button>
+      </div>
+    </header>
+
+    <!-- 9-Dots App Switcher Popover -->
+    <div id="app-switcher-popover" class="app-switcher-popover hidden" onclick="event.stopPropagation()"></div>
+
+    <div class="dashboard-body">
+
     <!-- ════════════════════════════════════════════════════════════
          COLUMN 1: Sidebar (Bear Dark Graphite)
     ════════════════════════════════════════════════════════════ -->
@@ -3591,6 +4306,9 @@
           <span class="mac-dot mac-dot-zoom" onclick="createNewNote()" title="New Note"></span>
         </div>
         <div class="sidebar-header-actions">
+          <button type="button" class="sidebar-header-action" id="sidebar-apps-btn" onclick="toggleAppSwitcher(event, this)" title="Apps &amp; Launcher" aria-label="Apps &amp; Launcher">
+            <i class="ti ti-apps"></i>
+          </button>
           <button class="sidebar-header-action" onclick="toggleTheme()" title="Switch Light/Dark Theme">
             <i class="ti ti-adjustments-horizontal"></i>
           </button>
@@ -3752,6 +4470,57 @@
         </div>
       </div>
     </aside>
+
+    <!-- ════════════════════════════════════════════════════════════
+         WORKSPACE LAUNCHER HOME
+    ════════════════════════════════════════════════════════════ -->
+    <section id="launcher-pane" class="launcher-pane" aria-label="Orto Launcher">
+      <header class="launcher-header">
+        <div class="launcher-brand">
+          <img src="icon-192.png" alt="" width="30" height="30">
+          <span>Orto</span>
+        </div>
+        <div class="launcher-header-actions">
+          <button type="button" class="ws-space-pill" onclick="openSpaces()" title="Switch Personal or Shared Space">
+            <i class="ti ti-users-group"></i>
+            <span id="launcher-space-label">Personal</span>
+            <span class="ws-space-badge hidden" id="launcher-count-spaces"></span>
+          </button>
+          <button type="button" class="ws-mode-btn" onclick="enterOrganizer()" title="Open Organizer (all apps + sidebar)">
+            <i class="ti ti-layout-sidebar"></i>
+            <span class="ws-btn-label">Organizer</span>
+          </button>
+          <button type="button" class="ws-icon-btn" onclick="toggleTheme()" title="Switch Light/Dark Theme" aria-label="Switch Theme"><i class="ti ti-sun-moon"></i></button>
+          <button type="button" class="ws-icon-btn" onclick="openSettings()" title="Settings" aria-label="Settings"><i class="ti ti-settings"></i></button>
+          <button type="button" class="ws-icon-btn" onclick="logout()" title="Lock Orto" aria-label="Lock Orto"><i class="ti ti-lock"></i></button>
+        </div>
+      </header>
+
+      <div class="launcher-inner">
+        <div class="launcher-hero">
+          <div class="launcher-greeting">
+            <h1 id="launcher-greeting">Workspace</h1>
+            <span id="launcher-sync-status">End-to-end encrypted</span>
+          </div>
+          <div class="launcher-search-wrap">
+            <i class="ti ti-search"></i>
+            <input type="search" id="launcher-search" class="launcher-search-input" placeholder="Search notes, tasks, events, contacts, bookmarks, files…" oninput="handleLauncherSearch(this.value)">
+            <span class="launcher-search-kbd" id="launcher-search-kbd">/</span>
+            <button type="button" class="launcher-search-clear hidden" id="launcher-search-clear" onclick="clearLauncherSearch()" title="Clear search" aria-label="Clear search"><i class="ti ti-x"></i></button>
+          </div>
+          <div id="launcher-search-results" class="launcher-search-results hidden"></div>
+        </div>
+
+        <div id="launcher-status-strip" class="launcher-status-strip"></div>
+
+        <div id="launcher-apps-grid" style="display:flex;flex-direction:column;gap:20px;"></div>
+
+        <div class="launcher-footer-hint">
+          <span>Every app shares the same end-to-end encrypted vault — switching never locks or reloads your session.</span>
+          <button type="button" class="launcher-footer-link" onclick="openSettings()">Startup preference in Settings</button>
+        </div>
+      </div>
+    </section>
 
     <!-- ════════════════════════════════════════════════════════════
          COLUMN 2: Bear Notes List
@@ -4189,6 +4958,8 @@
       </div>
     </section>
 
+    </div><!-- /.dashboard-body -->
+
   </div>
 
   <!-- Theme Script -->
@@ -4419,22 +5190,539 @@
     // Freenet environment detection & core module state
     const isFreenet = location.pathname.includes('/v1/contract/') || location.port === '7509' || !!window.__freenet__;
 
-    // Single-app mode (?app=…, read in <head>): the sidebar keeps only that app's views; it opens after unlock
-    const ORTO_APP = window.ORTO_APP || null;
-    const ORTO_APP_VIEWS = {
-      notes: { open: () => setFilter('all'), keep: ['filter-all', 'filter-untagged', 'filter-todo', 'filter-today', 'filter-pinned', 'filter-trash', 'tags-section-title', 'sidebar-tags-list'] },
-      calendar: { open: () => openCalendar(), keep: ['nav-calendar'] },
-      tasks: { open: () => openTasks(), keep: ['nav-tasks'] },
-      contacts: { open: () => openContacts(), keep: ['nav-contacts'] },
-      files: { open: () => openFiles(), keep: ['nav-files', 'nav-photos'] },
-      secrets: { open: () => openSecrets(), keep: ['nav-secrets'] },
+    // Workspace modes: 'launcher' (App Launcher home), 'app' (single app + 9-dots topbar), 'organizer' (classic full sidebar)
+    let workspaceMode = window.ORTO_INITIAL_MODE || 'launcher';
+    let activeApp = window.ORTO_APP || null;
+    let currentViewId = activeApp || 'notes';
+    let launcherSearchQuery = '';
+    let _launcherRenderTimer = null;
+
+    const ORTO_APPS = [
+      { id: 'notes', label: 'Notes', desc: 'Markdown notes, checklists & tags', icon: 'ti-notes', color: '#c4532f', group: 'Productivity', keep: ['filter-all', 'filter-untagged', 'filter-todo', 'filter-today', 'filter-pinned', 'filter-trash', 'tags-section-title', 'sidebar-tags-list'], open: () => setFilter('all') },
+      { id: 'tasks', label: 'Tasks', desc: 'Kanban boards & due dates', icon: 'ti-layout-kanban', color: '#10b981', group: 'Productivity', keep: ['nav-tasks'], open: () => openTasks() },
+      { id: 'calendar', label: 'Calendar', desc: 'Events, schedule & note links', icon: 'ti-calendar', color: '#0ea5e9', group: 'Productivity', keep: ['nav-calendar'], open: () => openCalendar() },
+      { id: 'projects', label: 'Projects', desc: 'Workspaces & wiki-link graph', icon: 'ti-folders', color: '#14b8a6', group: 'Productivity', keep: ['nav-projects'], open: (arg) => openProjects(arg) },
+      { id: 'files', label: 'Files', desc: 'Encrypted folders & uploads', icon: 'ti-files', color: '#6366f1', group: 'Vault & Media', keep: ['nav-files', 'nav-photos'], open: () => openFiles('list') },
+      { id: 'photos', label: 'Photos', desc: 'Encrypted image gallery', icon: 'ti-photo', color: '#f59e0b', group: 'Vault & Media', keep: ['nav-files', 'nav-photos'], open: () => openFiles('photos') },
+      { id: 'media', label: 'Media', desc: 'Music playlists & video streaming', icon: 'ti-player-play', color: '#a855f7', group: 'Vault & Media', keep: ['nav-media'], open: () => openMedia() },
+      { id: 'secrets', label: 'Secrets', desc: 'Passwords, API keys & generator', icon: 'ti-shield-lock', color: '#e11d48', group: 'Vault & Media', keep: ['nav-secrets'], open: () => openSecrets() },
+      { id: 'contacts', label: 'Contacts', desc: 'Encrypted address book & vCard', icon: 'ti-address-book', color: '#3b82f6', group: 'People & Web', keep: ['nav-contacts'], open: () => openContacts() },
+      { id: 'bookmarks', label: 'Bookmarks', desc: 'Folders, tags & browser import', icon: 'ti-bookmarks', color: '#f97316', group: 'People & Web', keep: ['nav-bookmarks'], open: () => openBookmarks() },
+      { id: 'feeds', label: isFreenet ? 'Radica' : 'Feeds', desc: isFreenet ? 'Follow people on Freenet' : 'RSS & Atom reader', icon: isFreenet ? 'ti-plant' : 'ti-rss', color: '#ec4899', group: 'People & Web', keep: ['nav-feeds'], open: () => openFeeds() },
+      { id: 'blog', label: 'Blog', desc: 'Public posts & RSS feed', icon: 'ti-writing', color: '#db2777', group: 'People & Web', keep: ['nav-blog'], open: () => openBlog() },
+      { id: 'garden', label: 'Garden', desc: 'Living health view of your workspace', icon: 'ti-plant', color: '#4f8f2f', group: 'Overview', keep: ['nav-garden'], open: () => openGarden() },
+    ];
+    const ORTO_APP_MAP = Object.fromEntries(ORTO_APPS.map(a => [a.id, a]));
+
+    const buildModeUrl = (mode, app, preserveHash = true) => {
+      const q = new URLSearchParams();
+      if (mode === 'app' && app && ORTO_APP_MAP[app]) q.set('app', app);
+      else if (mode === 'organizer') q.set('mode', 'organizer');
+      const qs = q.toString();
+      const hash = preserveHash && /^#v=[A-Za-z0-9_-]+$/.test(location.hash || '') ? location.hash : '';
+      return location.pathname + (qs ? '?' + qs : '') + hash;
     };
-    const openOrtoApp = () => ORTO_APP ? ORTO_APP_VIEWS[ORTO_APP].open() : setFilter('all');
-    const appUrl = () => location.pathname + (ORTO_APP ? '?app=' + ORTO_APP : '');
-    if (ORTO_APP) {
-      for (const id of ['nav-spaces', ...ORTO_APP_VIEWS[ORTO_APP].keep]) document.getElementById(id)?.classList.add('app-keep');
-      document.querySelector('.login-title-group h1').textContent = document.title;
+    const appUrl = () => buildModeUrl(workspaceMode, activeApp, false);
+
+    function syncAppMeta(mode, app) {
+      const def = (mode === 'app' && app) ? ORTO_APP_MAP[app] : null;
+      window.ORTO_APP = def ? def.id : null;
+      document.documentElement.dataset.mode = mode;
+      if (def) {
+        document.documentElement.dataset.app = def.id;
+        document.title = 'Orto ' + def.label;
+        const mf = document.querySelector('link[rel=manifest]');
+        if (mf) mf.href = 'manifest-' + def.id + '.webmanifest';
+        document.querySelectorAll('.sidebar-nav > *').forEach(el => el.classList.remove('app-keep'));
+        for (const id of ['nav-spaces', ...def.keep]) document.getElementById(id)?.classList.add('app-keep');
+        const badge = document.getElementById('ws-app-badge');
+        if (badge) {
+          badge.style.setProperty('--ws-accent', def.color);
+          badge.innerHTML = `<i class="ti ${def.icon}"></i>`;
+        }
+        const titleEl = document.getElementById('ws-app-title');
+        if (titleEl) titleEl.textContent = def.label;
+        const subtabs = document.getElementById('ws-files-subtabs');
+        if (subtabs) {
+          const isFilesGroup = def.id === 'files' || def.id === 'photos';
+          subtabs.classList.toggle('hidden', !isFilesGroup);
+          document.getElementById('ws-subtab-files')?.classList.toggle('active', def.id === 'files');
+          document.getElementById('ws-subtab-photos')?.classList.toggle('active', def.id === 'photos');
+        }
+      } else {
+        delete document.documentElement.dataset.app;
+        document.title = 'Orto — Self-hosted Personal Workspace';
+        const mf = document.querySelector('link[rel=manifest]');
+        if (mf) mf.href = 'manifest.webmanifest';
+        document.querySelectorAll('.sidebar-nav > *').forEach(el => el.classList.remove('app-keep'));
+      }
     }
+
+    if (window.ORTO_BOOT_APP && ORTO_APP_MAP[window.ORTO_BOOT_APP]) {
+      syncAppMeta('app', window.ORTO_BOOT_APP);
+      const loginH1 = document.querySelector('.login-title-group h1');
+      if (loginH1) loginH1.textContent = document.title;
+    }
+
+    function resolveStartupTarget() {
+      if (window.ORTO_INITIAL_MODE === 'app' && window.ORTO_BOOT_APP && ORTO_APP_MAP[window.ORTO_BOOT_APP]) {
+        return { mode: 'app', app: window.ORTO_BOOT_APP };
+      }
+      if (window.ORTO_INITIAL_MODE === 'organizer') {
+        return { mode: 'organizer', app: null };
+      }
+      const pref = safeStore.getItem('orto_start_mode') || 'launcher';
+      if (pref === 'organizer') return { mode: 'organizer', app: null };
+      if (pref === 'last') {
+        const lm = safeStore.getItem('orto_last_mode');
+        const la = safeStore.getItem('orto_last_app');
+        if (lm === 'app' && la && ORTO_APP_MAP[la]) return { mode: 'app', app: la };
+        if (lm === 'organizer') return { mode: 'organizer', app: null };
+      }
+      return { mode: 'launcher', app: null };
+    }
+
+    function updateSpaceUi(pendingCount = null) {
+      const name = currentSpace ? currentSpace.name : 'Personal';
+      for (const id of ['space-label', 'ws-space-label', 'launcher-space-label']) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = name;
+      }
+      const waiting = pendingCount !== null ? pendingCount : (typeof spaceList !== 'undefined' ? spaceList.filter((x) => x.status === 'pending').length : 0);
+      const sideBadge = document.getElementById('count-spaces');
+      if (sideBadge) sideBadge.textContent = waiting ? waiting + ' new' : '';
+      for (const id of ['ws-count-spaces', 'launcher-count-spaces']) {
+        const el = document.getElementById(id);
+        if (el) {
+          el.textContent = waiting ? String(waiting) : '';
+          el.classList.toggle('hidden', !waiting);
+        }
+      }
+    }
+
+    function closeMobileDrawer() {
+      document.getElementById('sidebar')?.classList.remove('open');
+      document.getElementById('sidebar-overlay')?.classList.add('hidden');
+    }
+
+    function enterLauncher({ push = true } = {}) {
+      flushPendingNoteSave();
+      closePopovers();
+      closeMobileDrawer();
+      closeAllViews();
+      workspaceMode = 'launcher';
+      activeApp = null;
+      document.body.classList.add('launcher-mode');
+      syncAppMeta('launcher', null);
+      safeStore.setItem('orto_last_mode', 'launcher');
+      safeStore.removeItem('orto_last_app');
+      if (push) {
+        try { history.pushState({ mode: 'launcher' }, '', buildModeUrl('launcher', null)); } catch (_) {}
+      }
+      renderLauncher();
+    }
+
+    function openSingleApp(appId, { push = true, openArg = undefined } = {}) {
+      const def = ORTO_APP_MAP[appId];
+      if (!def) return enterLauncher({ push });
+      if (appId === 'blog' && typeof currentSpace !== 'undefined' && currentSpace) {
+        showToast('Spaces do not have a public blog');
+        return enterLauncher({ push });
+      }
+      flushPendingNoteSave();
+      closePopovers();
+      closeMobileDrawer();
+      workspaceMode = 'app';
+      activeApp = appId;
+      currentViewId = appId;
+      document.body.classList.remove('launcher-mode');
+      syncAppMeta('app', appId);
+      if (appId === 'notes' && window.innerWidth > 768) {
+        const sidebar = document.getElementById('sidebar');
+        if (sidebar) sidebar.classList.toggle('collapsed', safeStore.getItem('orto_sidebar_collapsed') === '1');
+        updateSidebarToggleState();
+      }
+      safeStore.setItem('orto_last_mode', 'app');
+      safeStore.setItem('orto_last_app', appId);
+      if (push) {
+        try { history.pushState({ mode: 'app', app: appId }, '', buildModeUrl('app', appId)); } catch (_) {}
+      }
+      def.open(openArg);
+    }
+
+    function enterOrganizer(viewId = null, { push = true, openArg = undefined } = {}) {
+      const target = (viewId && ORTO_APP_MAP[viewId]) ? viewId : (currentViewId && ORTO_APP_MAP[currentViewId] ? currentViewId : 'notes');
+      const finalTarget = (target === 'blog' && typeof currentSpace !== 'undefined' && currentSpace) ? 'notes' : target;
+      flushPendingNoteSave();
+      closePopovers();
+      closeMobileDrawer();
+      workspaceMode = 'organizer';
+      activeApp = null;
+      currentViewId = finalTarget;
+      document.body.classList.remove('launcher-mode');
+      syncAppMeta('organizer', null);
+      const sidebar = document.getElementById('sidebar');
+      if (sidebar && window.innerWidth > 768) {
+        sidebar.classList.toggle('collapsed', safeStore.getItem('orto_sidebar_collapsed') === '1');
+      }
+      updateSidebarToggleState();
+      safeStore.setItem('orto_last_mode', 'organizer');
+      safeStore.removeItem('orto_last_app');
+      if (push) {
+        try { history.pushState({ mode: 'organizer' }, '', buildModeUrl('organizer', null)); } catch (_) {}
+      }
+      ORTO_APP_MAP[finalTarget].open(openArg);
+    }
+
+    function navigateToApp(appId, openArg = undefined) {
+      if (workspaceMode === 'app') {
+        if (activeApp !== appId) openSingleApp(appId, { openArg });
+        else if (openArg !== undefined) ORTO_APP_MAP[appId]?.open(openArg);
+        return;
+      }
+      if (workspaceMode === 'launcher') {
+        enterOrganizer(appId, { openArg });
+        return;
+      }
+      ORTO_APP_MAP[appId]?.open(openArg);
+    }
+
+    function toggleAppSwitcher(e, anchorEl) {
+      if (e) e.stopPropagation();
+      const pop = document.getElementById('app-switcher-popover');
+      if (!pop) return;
+      const wasHidden = pop.classList.contains('hidden');
+      closePopovers();
+      if (!wasHidden) return;
+
+      const visibleApps = ORTO_APPS.filter(a => !(a.id === 'blog' && typeof currentSpace !== 'undefined' && currentSpace));
+      pop.innerHTML = `
+        <div class="switcher-modes">
+          <button type="button" class="switcher-mode-btn ${workspaceMode === 'launcher' ? 'active' : ''}" onclick="enterLauncher()">
+            <i class="ti ti-layout-grid"></i> Launcher
+          </button>
+          <button type="button" class="switcher-mode-btn ${workspaceMode === 'organizer' ? 'active' : ''}" onclick="enterOrganizer()">
+            <i class="ti ti-layout-sidebar"></i> Organizer
+          </button>
+        </div>
+        <div class="dropdown-divider"></div>
+        <div class="switcher-grid">
+          ${visibleApps.map(a => {
+            const isActive = (workspaceMode === 'app' && activeApp === a.id) || (workspaceMode === 'organizer' && currentViewId === a.id);
+            return `<button type="button" class="switcher-tile ${isActive ? 'active' : ''}" style="--ws-accent:${a.color}" data-ws-app="${a.id}" onclick="openSingleApp('${a.id}')">
+              <span class="switcher-tile-icon"><i class="ti ${a.icon}"></i></span>
+              <span class="switcher-tile-label">${escapeHtml(a.label)}</span>
+            </button>`;
+          }).join('')}
+        </div>`;
+
+      pop.classList.remove('hidden');
+      const btn = anchorEl || e?.currentTarget;
+      btn?.classList.add('active');
+      const r = btn?.getBoundingClientRect();
+      if (r) {
+        const popW = Math.min(344, window.innerWidth - 20);
+        const left = Math.max(10, Math.min(r.left, window.innerWidth - popW - 10));
+        const top = Math.min(r.bottom + 8, window.innerHeight - 160);
+        pop.style.left = left + 'px';
+        pop.style.top = top + 'px';
+      }
+    }
+
+    function computeWorkspaceSummary() {
+      const now = Date.now(), DAY = 864e5;
+      const allTasks = Object.values(tasks).filter(t => t && !t.trash);
+      const isDone = (t) => t.status === 'done' || t.column === 'done';
+      const openTasks = allTasks.filter(t => !isDone(t)).length;
+      const overdueTasks = allTasks.filter(t => !isDone(t) && t.dueDate && Number(t.dueDate) < now).length;
+      const blockedTasks = allTasks.filter(t => !isDone(t) && (t.column || t.status) === 'blocked').length;
+      const doneRecent = allTasks.filter(t => isDone(t) && now - (t.updatedAt || 0) < 14 * DAY).length;
+      const weeds = allTasks.filter(t => !isDone(t) && now - (t.updatedAt || t.createdAt || now) > 14 * DAY).length;
+      const activeNotesList = Object.entries(localNotes).filter(([id, n]) => id !== 'new' && n && !n.trash).map(([, n]) => n);
+      const lastNote = activeNotesList.reduce((m, n) => Math.max(m, n.timestamp || 0), 0);
+      const dry = now - lastNote > 7 * DAY;
+      const upcomingEvents = Object.values(calEvents).filter(e => e && !e.trash && (e.end ?? e.start) >= now && e.start - now < 7 * DAY).length;
+      const unread = Object.values(feeds).reduce((n, f) => n + feedUnread(f), 0);
+      const oldSecrets = Object.values(secrets).filter(s => s && !s.trash && now - (s.updatedAt || s.createdAt || now) > 365 * DAY).length;
+      const health = Math.round(Math.max(0, Math.min(100, 100 - 12 * overdueTasks - 5 * weeds - (dry ? 15 : 0) - 4 * oldSecrets - Math.min(unread, 20) / 2 - 4 * blockedTasks + 3 * doneRecent)));
+      return {
+        health,
+        openTasks,
+        overdueTasks,
+        upcomingEvents,
+        notesCount: activeNotesList.length,
+        tasksCount: allTasks.length,
+        eventsCount: Object.values(calEvents).filter(e => e && !e.trash).length,
+        projectsCount: Object.values(projects).filter(p => p && !p.trash).length,
+        filesCount: filesCache.length,
+        photosCount: filesCache.filter(isPhoto).length,
+        mediaCount: filesCache.filter(f => isAudio(f) || isVideo(f)).length,
+        secretsCount: Object.values(secrets).filter(s => s && !s.trash).length,
+        contactsCount: Object.values(contacts).filter(c => c && !c.trash).length,
+        bookmarksCount: Object.values(bookmarks).filter(b => b && !b.trash).length,
+        feedsCount: isFreenet ? (radica.following?.length || 0) : Object.keys(feeds).length,
+        blogCount: Object.keys(blogPosts).length,
+      };
+    }
+
+    function scheduleLauncherRender() {
+      if (workspaceMode !== 'launcher' || _launcherRenderTimer) return;
+      _launcherRenderTimer = setTimeout(() => {
+        _launcherRenderTimer = null;
+        if (workspaceMode === 'launcher') renderLauncher();
+      }, 80);
+    }
+
+    function renderLauncher() {
+      const grid = document.getElementById('launcher-apps-grid');
+      const strip = document.getElementById('launcher-status-strip');
+      if (!grid || !strip) return;
+
+      const s = computeWorkspaceSummary();
+      const greetEl = document.getElementById('launcher-greeting');
+      if (greetEl) greetEl.textContent = currentSpace ? currentSpace.name : (pair?.pub ? `Welcome, ${pair.pub}` : 'Workspace');
+      const syncEl = document.getElementById('launcher-sync-status');
+      if (syncEl) syncEl.textContent = isFreenet ? 'Freenet P2P · End-to-end encrypted' : 'End-to-end encrypted';
+      updateSpaceUi();
+
+      const hc = s.health >= 75 ? '#4f8f2f' : s.health >= 45 ? '#e0a020' : '#c4532f';
+      strip.innerHTML = `
+        <div class="launcher-stats-pills">
+          <button type="button" class="launcher-stat-pill" onclick="openSingleApp('garden')" title="Open Garden">
+            <span style="width:8px;height:8px;border-radius:50%;background:${hc};display:inline-block;"></span>
+            <span>Garden ${s.health}%</span>
+          </button>
+          <button type="button" class="launcher-stat-pill" onclick="openSingleApp('calendar')" title="Upcoming events (7 days)">
+            <i class="ti ti-calendar-event" style="color:#0ea5e9;"></i>
+            <span>${s.upcomingEvents} upcoming</span>
+          </button>
+          <button type="button" class="launcher-stat-pill" onclick="openSingleApp('tasks')" title="Open tasks">
+            <i class="ti ti-checkbox" style="color:#10b981;"></i>
+            <span>${s.openTasks} open${s.overdueTasks ? ` · ${s.overdueTasks} overdue` : ''}</span>
+          </button>
+        </div>
+        <div class="launcher-quick-actions">
+          <button type="button" class="cal-btn" onclick="launcherQuickCreate('note')"><i class="ti ti-plus"></i> Note</button>
+          <button type="button" class="cal-btn" onclick="launcherQuickCreate('task')"><i class="ti ti-plus"></i> Task</button>
+          <button type="button" class="cal-btn" onclick="launcherQuickCreate('event')"><i class="ti ti-plus"></i> Event</button>
+        </div>`;
+
+      const counts = {
+        notes: s.notesCount,
+        tasks: s.tasksCount,
+        calendar: s.eventsCount,
+        projects: s.projectsCount,
+        files: s.filesCount,
+        photos: s.photosCount,
+        media: s.mediaCount,
+        secrets: s.secretsCount,
+        contacts: s.contactsCount,
+        bookmarks: s.bookmarksCount,
+        feeds: s.feedsCount,
+        blog: s.blogCount,
+        garden: s.health + '%',
+      };
+
+      const groups = ['Productivity', 'Vault & Media', 'People & Web'];
+      let html = '';
+      for (const grp of groups) {
+        const items = ORTO_APPS.filter(a => a.group === grp && !(a.id === 'blog' && currentSpace));
+        if (!items.length) continue;
+        html += `<div class="launcher-section">
+          <div class="launcher-section-title">${escapeHtml(grp)}</div>
+          <div class="launcher-grid">
+            ${items.map(a => `<button type="button" class="launcher-card" style="--ws-accent:${a.color}" data-ws-app="${a.id}" onclick="openSingleApp('${a.id}')">
+              <div class="launcher-card-top">
+                <span class="launcher-card-icon"><i class="ti ${a.icon}"></i></span>
+                <span class="launcher-card-count">${escapeHtml(String(counts[a.id] ?? 0))}</span>
+              </div>
+              <div>
+                <div class="launcher-card-title">${escapeHtml(a.label)}</div>
+                <div class="launcher-card-desc">${escapeHtml(a.desc)}</div>
+              </div>
+            </button>`).join('')}
+          </div>
+        </div>`;
+      }
+
+      const gardenApp = ORTO_APP_MAP.garden;
+      html += `<div class="launcher-section">
+        <div class="launcher-section-title">Workspace &amp; Overview</div>
+        <div class="launcher-grid">
+          <button type="button" class="launcher-card organizer-card" style="--ws-accent:var(--bear-red)" onclick="enterOrganizer()">
+            <div class="launcher-card-top">
+              <span class="launcher-card-icon"><i class="ti ti-layout-sidebar"></i></span>
+              <span class="launcher-card-count">All-in-one</span>
+            </div>
+            <div>
+              <div class="launcher-card-title">Organizer</div>
+              <div class="launcher-card-desc">Classic sidebar with all apps, tags &amp; links</div>
+            </div>
+          </button>
+          <button type="button" class="launcher-card" style="--ws-accent:${gardenApp.color}" data-ws-app="garden" onclick="openSingleApp('garden')">
+            <div class="launcher-card-top">
+              <span class="launcher-card-icon"><i class="ti ${gardenApp.icon}"></i></span>
+              <span class="launcher-card-count">${escapeHtml(String(counts.garden))}</span>
+            </div>
+            <div>
+              <div class="launcher-card-title">${escapeHtml(gardenApp.label)}</div>
+              <div class="launcher-card-desc">${escapeHtml(gardenApp.desc)}</div>
+            </div>
+          </button>
+        </div>
+      </div>`;
+
+      grid.innerHTML = html;
+      if (launcherSearchQuery) renderLauncherSearchResults();
+    }
+
+    function launcherQuickCreate(kind) {
+      if (kind === 'note') {
+        openSingleApp('notes');
+        createNewNote();
+      } else if (kind === 'task') {
+        taskNew();
+      } else if (kind === 'event') {
+        calNewEvent();
+      }
+    }
+
+    function handleLauncherSearch(val) {
+      launcherSearchQuery = String(val || '').trim();
+      const clr = document.getElementById('launcher-search-clear');
+      const kbd = document.getElementById('launcher-search-kbd');
+      if (clr) clr.classList.toggle('hidden', !launcherSearchQuery);
+      if (kbd) kbd.classList.toggle('hidden', !!launcherSearchQuery);
+      renderLauncherSearchResults();
+    }
+
+    function clearLauncherSearch() {
+      const inp = document.getElementById('launcher-search');
+      if (inp) inp.value = '';
+      handleLauncherSearch('');
+    }
+
+    function renderLauncherSearchResults() {
+      const box = document.getElementById('launcher-search-results');
+      if (!box) return;
+      if (!launcherSearchQuery) {
+        box.classList.add('hidden');
+        box.replaceChildren();
+        return;
+      }
+      const q = launcherSearchQuery.toLowerCase();
+      const hits = [];
+      const pushHit = (kind, appId, id, title, sub, score = 1) => {
+        hits.push({ kind, appId, id, title: title || 'Untitled', sub: sub || '', score });
+      };
+
+      for (const [id, n] of Object.entries(localNotes)) {
+        if (id === 'new' || !n || n.trash) continue;
+        const t = (n.title || '').toLowerCase(), b = (n.body || '').toLowerCase(), c = (n.cat || '').toLowerCase();
+        if (t.includes(q) || b.includes(q) || c.includes(q)) {
+          pushHit('note', 'notes', id, n.title || 'Untitled Note', (n.body || '').replace(/\s+/g, ' ').slice(0, 90), t.includes(q) ? 3 : 1);
+        }
+      }
+      for (const [id, p] of Object.entries(projects)) {
+        if (!p || p.trash) continue;
+        const hay = [p.name, p.desc, ...(p.tags || [])].join(' ').toLowerCase();
+        if (hay.includes(q)) pushHit('project', 'projects', id, p.name, p.desc || p.status || 'Project', (p.name || '').toLowerCase().includes(q) ? 3 : 1);
+      }
+      for (const [id, t] of Object.entries(tasks)) {
+        if (!t || t.trash) continue;
+        const hay = [t.title, t.desc, ...(t.tags || [])].join(' ').toLowerCase();
+        if (hay.includes(q)) pushHit('task', 'tasks', id, t.title, t.desc || (t.priority || 'medium'), (t.title || '').toLowerCase().includes(q) ? 3 : 1);
+      }
+      for (const [id, e] of Object.entries(calEvents)) {
+        if (!e || e.trash) continue;
+        const hay = [e.title, e.location, e.notes].join(' ').toLowerCase();
+        if (hay.includes(q)) pushHit('event', 'calendar', id, e.title, new Date(e.start).toLocaleDateString(navigator.language || 'en-US') + (e.location ? ' · ' + e.location : ''), (e.title || '').toLowerCase().includes(q) ? 3 : 1);
+      }
+      for (const [id, c] of Object.entries(contacts)) {
+        if (!c || c.trash) continue;
+        const hay = [c.name, c.org, c.notes, ...(c.emails || []), ...(c.phones || []), ...(c.tags || [])].join(' ').toLowerCase();
+        if (hay.includes(q)) pushHit('contact', 'contacts', id, c.name, [...(c.emails || []), ...(c.phones || []), c.org].filter(Boolean).join(' · '), (c.name || '').toLowerCase().includes(q) ? 3 : 1);
+      }
+      // Security invariant: never search inside plaintext s.secret values
+      for (const [id, s] of Object.entries(secrets)) {
+        if (!s || s.trash) continue;
+        const hay = [s.name, s.username, s.url, s.notes, ...(s.tags || [])].join(' ').toLowerCase();
+        if (hay.includes(q)) pushHit('secret', 'secrets', id, s.name, [s.username, s.url].filter(Boolean).join(' · '), (s.name || '').toLowerCase().includes(q) ? 3 : 1);
+      }
+      for (const [id, b] of Object.entries(bookmarks)) {
+        if (!b || b.trash) continue;
+        const hay = [b.title, b.url, b.folder, ...(b.tags || [])].join(' ').toLowerCase();
+        if (hay.includes(q)) pushHit('bookmark', 'bookmarks', id, b.title || b.url, b.url, (b.title || '').toLowerCase().includes(q) ? 2 : 1);
+      }
+      for (const f of filesCache) {
+        const hay = [f.name, f.folder, f.album, f.playlist].join(' ').toLowerCase();
+        if (!hay.includes(q)) continue;
+        const kind = isPhoto(f) ? 'photo' : (isAudio(f) || isVideo(f)) ? 'media' : 'file';
+        const appId = kind === 'photo' ? 'photos' : kind === 'media' ? 'media' : 'files';
+        pushHit(kind, appId, f.id, f.name, [humanSize(f.size || 0), f.folder || f.album || f.playlist].filter(Boolean).join(' · '), 2);
+      }
+      if (!currentSpace) {
+        for (const [id, p] of Object.entries(blogPosts)) {
+          if (!p || p.deleted) continue;
+          const hay = [p.title, p.content, p.tags].join(' ').toLowerCase();
+          if (hay.includes(q)) pushHit('blog', 'blog', id, p.title, 'Blog post', (p.title || '').toLowerCase().includes(q) ? 2 : 1);
+        }
+      }
+
+      hits.sort((a, b) => b.score - a.score);
+      const top = hits.slice(0, 18);
+      box.replaceChildren();
+      box.classList.remove('hidden');
+
+      if (!top.length) {
+        const empty = document.createElement('div');
+        empty.className = 'launcher-search-row';
+        empty.style.cursor = 'default';
+        empty.innerHTML = `<span class="launcher-search-sub">No matching items for "${escapeHtml(launcherSearchQuery)}".</span>`;
+        box.appendChild(empty);
+        return;
+      }
+
+      for (const item of top) {
+        const app = ORTO_APP_MAP[item.appId] || ORTO_APP_MAP.notes;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'launcher-search-row';
+        btn.innerHTML = `
+          <span class="launcher-search-ico" style="--ws-accent:${app.color}"><i class="ti ${app.icon}"></i></span>
+          <span class="launcher-search-main">
+            <div class="launcher-search-title">${escapeHtml(item.title)}</div>
+            ${item.sub ? `<div class="launcher-search-sub">${escapeHtml(item.sub)}</div>` : ''}
+          </span>
+          <span class="launcher-search-kind">${escapeHtml(app.label)}</span>`;
+        btn.onclick = () => openLauncherResult(item.kind, item.id);
+        box.appendChild(btn);
+      }
+    }
+
+    function openLauncherResult(kind, id) {
+      if (kind === 'note') { openSingleApp('notes'); selectNote(id); }
+      else if (kind === 'project') { openSingleApp('projects', { openArg: id }); }
+      else if (kind === 'task') { openSingleApp('tasks'); taskEdit(id); }
+      else if (kind === 'event') { openSingleApp('calendar'); calEditEvent(id); }
+      else if (kind === 'contact') { openSingleApp('contacts'); ctEdit(id); }
+      else if (kind === 'secret') { openSingleApp('secrets'); secEdit(id); }
+      else if (kind === 'bookmark') { openSingleApp('bookmarks'); bmEdit(id); }
+      else if (kind === 'file') { openSingleApp('files'); }
+      else if (kind === 'photo') { openSingleApp('photos'); photoOpen(id); }
+      else if (kind === 'media') { openSingleApp('media'); mediaPlay(id); }
+      else if (kind === 'blog') { openSingleApp('blog'); blogSelect(id); }
+    }
+
+    window.addEventListener('popstate', () => {
+      if (!isAuthenticated) return;
+      const q = new URLSearchParams(location.search);
+      const app = q.get('app');
+      const mode = q.get('mode');
+      if (app && ORTO_APP_MAP[app]) openSingleApp(app, { push: false });
+      else if (mode === 'organizer') enterOrganizer(null, { push: false });
+      else enterLauncher({ push: false });
+    });
     let serverUrl = '';
     let os;       // the client the app reads and writes through: a view of `root` on your own data, or on one shared space
     let root;     // the signed-in client itself (spaces list, invitations, password)
@@ -4780,6 +6068,48 @@
     }
     const bmCache = createCache('bookmarks'), notesCache = createCache('vault'), calCache = createCache('calendar'), tasksCache = createCache('tasks'), projectsCache = createCache('projects');
 
+    function loadFilesMeta() {
+      const activeOs = os, epoch = sessionEpoch;
+      if (!activeOs) return;
+      activeOs.listFiles().then(files => {
+        if (os === activeOs && epoch === sessionEpoch) {
+          filesCache = files;
+          updateFileCounts(files);
+          scheduleLauncherRender();
+        }
+      }).catch(() => {});
+    }
+
+    function loadAllCollections(priorityApp = null) {
+      const loaders = {
+        notes: loadNotes,
+        projects: loadProjects,
+        calendar: loadCalendar,
+        blog: loadBlog,
+        bookmarks: loadBookmarks,
+        contacts: loadContacts,
+        secrets: loadSecrets,
+        feeds: loadFeeds,
+        tasks: loadTasks,
+        files: loadFilesMeta,
+        photos: loadFilesMeta,
+        media: loadFilesMeta,
+      };
+      const started = new Set();
+      const runLoader = (fn) => {
+        if (!fn || started.has(fn)) return;
+        started.add(fn);
+        fn();
+      };
+      if (priorityApp && loaders[priorityApp]) runLoader(loaders[priorityApp]);
+      const rest = () => {
+        if (!isAuthenticated || !os) return;
+        [loadNotes, loadProjects, loadCalendar, loadBlog, loadBookmarks, loadContacts, loadSecrets, loadFeeds, loadTasks, loadFilesMeta].forEach(runLoader);
+      };
+      if (priorityApp) setTimeout(rest, 0);
+      else rest();
+    }
+
     function initDashboard() {
       document.getElementById('login-screen').classList.add('hidden');
       document.getElementById('dashboard').classList.remove('hidden');
@@ -4800,18 +6130,15 @@
         if (sidebar) sidebar.classList.add('collapsed');
       }
       updateSidebarToggleState();
+      updateSpaceUi();
+
+      const target = resolveStartupTarget();
       syncStart();
-      loadNotes();
-      loadProjects();
-      loadCalendar();
-      loadBlog();
-      loadBookmarks();
-      loadContacts();
-      loadSecrets();
-      loadFeeds();
-      loadTasks();
+      loadAllCollections(target.mode === 'app' ? target.app : null);
       startSpaces();
-      if (ORTO_APP) openOrtoApp();
+      if (target.mode === 'app') openSingleApp(target.app, { push: false });
+      else if (target.mode === 'organizer') enterOrganizer(null, { push: false });
+      else enterLauncher({ push: false });
     }
 
     // ── Authentication / Decrypt Master Vault ──
@@ -5151,7 +6478,13 @@
           const epk = await visoNewEpk();
           const nonce = epk; // Viso requires the epk as the nonce, so its signature covers the key we sent
           safeStore.setItem('orto_viso_pending_nonce', nonce);
-          if (ORTO_APP) try { localStorage.setItem('orto_pending_app', ORTO_APP); } catch (_) {} // shortcut: lost if page storage is blocked; then Orto opens whole
+          if (workspaceMode === 'app' && activeApp) {
+            try { localStorage.setItem('orto_pending_app', activeApp); localStorage.removeItem('orto_pending_mode'); } catch (_) {}
+          } else if (workspaceMode === 'organizer') {
+            try { localStorage.setItem('orto_pending_mode', 'organizer'); localStorage.removeItem('orto_pending_app'); } catch (_) {}
+          } else {
+            try { localStorage.removeItem('orto_pending_app'); localStorage.removeItem('orto_pending_mode'); } catch (_) {}
+          }
           await nodeKeepSoon(NODE_VISO_NONCE, nonce);
           const realOrigin = visoOrigin();
           const target = `${realOrigin}/v1/contract/web/${VISO_KEY}/?connect=v1&key=v1&epk=${epk}&challenge=${nonce}&return=${encodeURIComponent(visoReturnUrl())}`;
@@ -5204,6 +6537,7 @@
     // Debounced render
     let renderTimer = null;
     function triggerRender() {
+      if (workspaceMode === 'launcher') scheduleLauncherRender();
       if (renderTimer) clearTimeout(renderTimer);
       renderTimer = setTimeout(() => {
         renderApp();
@@ -6779,6 +8113,7 @@ print("Welcome to Orto!")
 
     function setFilter(filter) {
       closeAllViews();
+      currentViewId = 'notes';
       currentFilter = filter;
       triggerRender();
       if (window.innerWidth <= 768) {
@@ -6835,6 +8170,7 @@ print("Welcome to Orto!")
     }
 
     function toggleSidebar() {
+      if (workspaceMode === 'launcher' || (workspaceMode === 'app' && activeApp !== 'notes')) return;
       const sidebar = document.getElementById('sidebar');
       const overlay = document.getElementById('sidebar-overlay');
       if (!sidebar) return;
@@ -6879,11 +8215,15 @@ print("Welcome to Orto!")
       const morePopover = document.getElementById('more-menu-popover');
       const filterDropdown = document.getElementById('filter-dropdown-menu');
       const chevron = document.getElementById('filter-dropdown-chevron');
+      const appSwitcher = document.getElementById('app-switcher-popover');
 
       if (infoPopover) infoPopover.classList.add('hidden');
       if (morePopover) morePopover.classList.add('hidden');
       if (filterDropdown) filterDropdown.classList.add('hidden');
       if (chevron) chevron.style.transform = 'rotate(0deg)';
+      if (appSwitcher) appSwitcher.classList.add('hidden');
+      document.getElementById('ws-apps-btn')?.classList.remove('active');
+      document.getElementById('sidebar-apps-btn')?.classList.remove('active');
     }
 
     document.addEventListener('click', closePopovers);
@@ -6945,10 +8285,22 @@ print("Welcome to Orto!")
       // Reset caches, timers, blob URLs, modals, views, and all in-memory collections
       if (autoSaveTimeout) { clearTimeout(autoSaveTimeout); autoSaveTimeout = null; }
       if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
+      if (_launcherRenderTimer) { clearTimeout(_launcherRenderTimer); _launcherRenderTimer = null; }
       if (bmTimer) { clearTimeout(bmTimer); bmTimer = null; }
       if (bmSearchTimer) { clearTimeout(bmSearchTimer); bmSearchTimer = null; }
       if (typeof syncDone === 'function') syncDone();
+      closePopovers();
+      closeMobileDrawer();
       closeAllViews();
+      clearLauncherSearch();
+      document.body.classList.remove('launcher-mode');
+      workspaceMode = window.ORTO_BOOT_APP ? 'app' : (window.ORTO_INITIAL_MODE || 'launcher');
+      activeApp = window.ORTO_BOOT_APP || null;
+      currentViewId = activeApp || 'notes';
+      syncAppMeta(window.ORTO_BOOT_APP ? 'app' : 'launcher', window.ORTO_BOOT_APP || null);
+      if (!window.ORTO_BOOT_APP) delete document.documentElement.dataset.mode;
+      const loginH1 = document.querySelector('.login-title-group h1');
+      if (loginH1) loginH1.textContent = (window.ORTO_BOOT_APP && ORTO_APP_MAP[window.ORTO_BOOT_APP]) ? document.title : 'Orto';
       document.querySelectorAll('.cal-modal-bg, .public-blog-overlay').forEach(el => el.remove());
       for (const c of [bmCache, notesCache, calCache, tasksCache, projectsCache]) {
         try { c.reset(); } catch (_) {}
@@ -6972,8 +8324,7 @@ print("Welcome to Orto!")
       invalidateEditorCache();
       document.body.classList.remove('in-space');
       document.querySelectorAll('.nav-count').forEach((el) => { el.textContent = '0'; });
-      const spaceLbl = document.getElementById('space-label');
-      if (spaceLbl) spaceLbl.textContent = 'Personal';
+      updateSpaceUi(0);
       const loginBtn = document.getElementById('login-btn');
       if (loginBtn) { loginBtn.innerHTML = '<i class="ti ti-lock-open"></i> Unlock Orto'; loginBtn.disabled = false; }
 
@@ -7058,6 +8409,17 @@ print("Welcome to Orto!")
     // Keyboard shortcuts
     document.addEventListener('keydown', (e) => {
       if (!isAuthenticated) return;
+      if (e.key === 'Escape') {
+        document.getElementById('app-switcher-popover')?.classList.add('hidden');
+        document.getElementById('ws-apps-btn')?.classList.remove('active');
+        document.getElementById('sidebar-apps-btn')?.classList.remove('active');
+      }
+      const inField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && workspaceMode === 'launcher' && !inField && !document.querySelector('.cal-modal-bg, .public-blog-overlay')) {
+        e.preventDefault();
+        document.getElementById('launcher-search')?.focus();
+        return;
+      }
       const isCmdOrCtrl = e.metaKey || e.ctrlKey;
       if (!isCmdOrCtrl) return;
       const k = e.key.toLowerCase();
@@ -7067,7 +8429,20 @@ print("Welcome to Orto!")
         return;
       }
       if (document.querySelector('.cal-modal-bg, .public-blog-overlay')) return;
-      const inNotes = !calMode && !blogMode && !bmMode && !tasksMode && !projectsMode && !filesMode && !contactsMode && !secretsMode && !feedsMode && !mediaMode && !gardenOpen();
+      if (k === 'k') {
+        if (workspaceMode === 'launcher') {
+          e.preventDefault();
+          document.getElementById('launcher-search')?.focus();
+          return;
+        }
+        if (!inField && !isEditMode) {
+          e.preventDefault();
+          const btn = workspaceMode === 'app' ? document.getElementById('ws-apps-btn') : document.getElementById('sidebar-apps-btn');
+          toggleAppSwitcher(null, btn);
+          return;
+        }
+      }
+      const inNotes = workspaceMode !== 'launcher' && !calMode && !blogMode && !bmMode && !tasksMode && !projectsMode && !filesMode && !contactsMode && !secretsMode && !feedsMode && !mediaMode && !gardenOpen();
       if (!inNotes) return;
       if (k === 'n') {
         e.preventDefault();
@@ -7085,6 +8460,15 @@ print("Welcome to Orto!")
     });
 
     // Expose helpers globally
+    window.enterLauncher = enterLauncher;
+    window.openSingleApp = openSingleApp;
+    window.enterOrganizer = enterOrganizer;
+    window.navigateToApp = navigateToApp;
+    window.toggleAppSwitcher = toggleAppSwitcher;
+    window.handleLauncherSearch = handleLauncherSearch;
+    window.clearLauncherSearch = clearLauncherSearch;
+    window.openLauncherResult = openLauncherResult;
+    window.launcherQuickCreate = launcherQuickCreate;
     window.login = login;
     window.logout = logout;
     window.createNewNote = createNewNote;
@@ -7168,6 +8552,7 @@ print("Welcome to Orto!")
 
     function openCalendar() {
       closeAllViews();
+      currentViewId = 'calendar';
       calMode = true;
       document.body.classList.add('cal-mode');
       document.querySelectorAll('.sidebar-nav .nav-item').forEach(el => el.classList.remove('active'));
@@ -7309,9 +8694,10 @@ print("Welcome to Orto!")
     }
     function unlinkNoteFromModal(soul) { evLinks = evLinks.filter(l => !(l.kind === 'note' && l.soul === soul)); renderEvLinks(); }
     function openLinkedNote(soul) {
-      if (ORTO_APP && ORTO_APP !== 'notes') { // single app: show the note in a panel instead of leaving for Notes
+      if (workspaceMode === 'app' && activeApp !== 'notes') { // single app: show the note in a panel with an option to jump to Notes
         const n = localNotes[soul]; if (!n) return;
-        const bg = modal(`<b>${escapeHtml(n.title || 'Untitled')}</b><div class="linked-note-body" style="max-height:60vh;overflow:auto;margin:10px 0">${window.marked && window.DOMPurify ? DOMPurify.sanitize(window.marked.parse(n.body || '')) : escapeHtml(n.body || '').replace(/\n/g, '<br>')}</div><div class="cal-actions"><button class="cal-btn primary" id="linked-note-close">Close</button></div>`);
+        const bg = modal(`<b>${escapeHtml(n.title || 'Untitled')}</b><div class="linked-note-body" style="max-height:60vh;overflow:auto;margin:10px 0">${window.marked && window.DOMPurify ? DOMPurify.sanitize(window.marked.parse(n.body || '')) : escapeHtml(n.body || '').replace(/\n/g, '<br>')}</div><div class="cal-actions"><button class="cal-btn" id="linked-note-open"><i class="ti ti-notes"></i> Open in Notes</button><button class="cal-btn primary" id="linked-note-close">Close</button></div>`);
+        bg.querySelector('#linked-note-open').onclick = () => { bg.remove(); closeEventModal(); if (typeof closeTaskModal === 'function') closeTaskModal(); openSingleApp('notes'); selectNote(soul); };
         bg.querySelector('#linked-note-close').onclick = () => bg.remove();
         return;
       }
@@ -7326,7 +8712,7 @@ print("Welcome to Orto!")
       if (selectedNoteId && selectedNoteId !== 'new' && activeNote && !activeNote.trash && typeof projects !== 'undefined') {
         const p = activeNote.projectId && projects[activeNote.projectId] && !projects[activeNote.projectId].trash ? projects[activeNote.projectId] : null;
         if (p) {
-          projHtml = `<span class="proj-chip" style="--proj-color:${safeColor(p.color)}" data-id="${escapeHtml(activeNote.projectId)}" onclick="openProjects(this.dataset.id)" title="Open project"><span class="proj-dot"></span>${escapeHtml(p.name)}</span>`;
+          projHtml = `<span class="proj-chip" style="--proj-color:${safeColor(p.color)}" data-id="${escapeHtml(activeNote.projectId)}" onclick="navigateToApp('projects', this.dataset.id)" title="Open project"><span class="proj-dot"></span>${escapeHtml(p.name)}</span>`;
         } else if (Object.values(projects).some(x => x && !x.trash)) {
           projHtml = `<span class="proj-chip add" onclick="assignProjectForActiveNote()" title="Assign note to a project"><i class="ti ti-folder-plus"></i>Project</span>`;
         }
@@ -7473,10 +8859,12 @@ print("Welcome to Orto!")
         else blogPosts[id] = post;
         document.getElementById('count-blog').textContent = Object.keys(blogPosts).length;
         if (blogMode) renderBlog();
+        scheduleLauncherRender();
       });
     }
     function openBlog() {
       closeAllViews();
+      currentViewId = 'blog';
       blogMode = true;
       document.body.classList.add('blog-mode');
       document.querySelectorAll('.sidebar-nav .nav-item').forEach(el => el.classList.remove('active'));
@@ -7639,6 +9027,7 @@ print("Welcome to Orto!")
         }
         document.getElementById('count-bookmarks').textContent = Object.values(bookmarks).filter(b => !b.trash).length;
         if (bmMode) bmScheduleRender();
+        scheduleLauncherRender();
       }, bmCache.fresh);
       if (!Object.keys(cached).length) live();
       else if (window.requestIdleCallback) requestIdleCallback(live, { timeout: 3000 });
@@ -7650,6 +9039,7 @@ print("Welcome to Orto!")
 
     function openBookmarks() {
       closeAllViews();
+      currentViewId = 'bookmarks';
       bmMode = true;
       document.body.classList.add('bm-mode');
       document.querySelectorAll('.sidebar-nav .nav-item').forEach(el => el.classList.remove('active'));
@@ -7878,7 +9268,7 @@ print("Welcome to Orto!")
         triggerRender();
       });
     }
-    function openContacts() { openPane('contacts-mode', 'nav-contacts', renderContacts, () => { contactsMode = true; }); }
+    function openContacts() { openPane('contacts-mode', 'nav-contacts', renderContacts, () => { currentViewId = 'contacts'; contactsMode = true; }); }
     function closeContacts() {
       contactsMode = false;
       document.body.classList.remove('contacts-mode');
@@ -7998,7 +9388,7 @@ print("Welcome to Orto!")
         triggerRender();
       });
     }
-    function openSecrets() { openPane('secrets-mode', 'nav-secrets', renderSecrets, () => { secretsMode = true; }); }
+    function openSecrets() { openPane('secrets-mode', 'nav-secrets', renderSecrets, () => { currentViewId = 'secrets'; secretsMode = true; }); }
     function closeSecrets() {
       secretsMode = false; secShown.clear();
       document.body.classList.remove('secrets-mode');
@@ -8173,6 +9563,7 @@ print("Welcome to Orto!")
       radica.busy = false;
       document.getElementById('count-feeds').textContent = (radica.following || []).length || '';
       radicaRender();
+      scheduleLauncherRender();
     }
     function radicaRender() {
       const list = document.getElementById('feeds-list'), box = document.getElementById('feeds-items');
@@ -8208,9 +9599,10 @@ print("Welcome to Orto!")
         if (deleted) { delete feeds[soul]; delete feedData[soul]; if (feedSel === soul) feedSel = null; } else feeds[soul] = { ...f, soul };
         if (!isFreenet) document.getElementById('count-feeds').textContent = Object.keys(feeds).length; // Freenet: the tab counts Radica people
         if (feedsMode) { renderFeeds(); if (!deleted && !feedData[soul]) feedsRefresh(); }
+        scheduleLauncherRender();
       });
     }
-    function openFeeds() { openPane('feeds-mode', 'nav-feeds', () => { renderFeeds(); feedsRefresh(); }, () => { feedsMode = true; }); }
+    function openFeeds() { openPane('feeds-mode', 'nav-feeds', () => { renderFeeds(); feedsRefresh(); }, () => { currentViewId = 'feeds'; feedsMode = true; }); }
     function closeFeeds() {
       feedsMode = false;
       document.body.classList.remove('feeds-mode');
@@ -8371,6 +9763,7 @@ print("Welcome to Orto!")
       closeAllViews();
       filesMode = true;
       filesView = view === 'photos' ? 'photos' : 'list';
+      currentViewId = filesView === 'photos' ? 'photos' : 'files';
       document.body.classList.add('files-mode');
       document.querySelectorAll('.sidebar-nav .nav-item').forEach(el => el.classList.remove('active'));
       document.getElementById(filesView === 'photos' ? 'nav-photos' : 'nav-files').classList.add('active');
@@ -8422,6 +9815,7 @@ print("Welcome to Orto!")
       document.getElementById('count-files').textContent = files.length;
       document.getElementById('count-photos').textContent = files.filter(isPhoto).length;
       document.getElementById('count-media').textContent = files.filter(f => isAudio(f) || isVideo(f)).length;
+      scheduleLauncherRender();
     }
     function drawFiles() {
       const items = document.getElementById('files-items');
@@ -8626,6 +10020,7 @@ print("Welcome to Orto!")
 
     async function openMedia() {
       closeAllViews();
+      currentViewId = 'media';
       mediaMode = true;
       document.body.classList.add('media-mode');
       document.querySelectorAll('.sidebar-nav .nav-item').forEach(el => el.classList.remove('active'));
@@ -8948,8 +10343,18 @@ print("Welcome to Orto!")
     // Settings: backup (export/import), shared links, password
     async function openSettings() {
       const isDemo = !isFreenet && !!demoCfg && pair.pub === demoCfg.user;
+      const startPref = safeStore.getItem('orto_start_mode') || 'launcher';
       const subtitle = isFreenet ? `${escapeHtml(pair.pub)} · Native Sovereign Freenet` : `${escapeHtml(pair.pub)} on ${escapeHtml(serverUrl || location.origin)}`;
       const bg = openModal(`<b>Settings</b><p class="hint">${subtitle}</p>
+        <h4>Workspace</h4>
+        <label>On sign-in, open
+          <select id="st-start-mode">
+            <option value="launcher"${startPref === 'launcher' ? ' selected' : ''}>App Launcher (Workspace)</option>
+            <option value="organizer"${startPref === 'organizer' ? ' selected' : ''}>Organizer (All apps + Sidebar)</option>
+            <option value="last"${startPref === 'last' ? ' selected' : ''}>Last opened view</option>
+          </select>
+        </label>
+        <p class="hint">Deep links like <code>?app=calendar</code> always open that app directly.</p>
         <h4>Backup &amp; migration</h4>
         <p class="hint">Export saves everything decrypted as one file (plain text: keep it safe). Import it into any account on any server.</p>
         <label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="st-files" checked> Include file contents</label>
@@ -8973,6 +10378,12 @@ print("Welcome to Orto!")
         <p class="hint">Orto is free and open source. <a href="https://buymeacoffee.com/scobru" target="_blank" rel="noopener">Buy me a coffee</a> if it is useful to you.</p>
         <div class="cal-actions">${isFreenet || isDemo ? '' : '<button class="cal-btn" id="st-pw">Change password</button>'}<button class="cal-btn primary" id="st-close">Close</button></div>`);
       const $ = (x) => bg.querySelector('#' + x);
+      if ($('st-start-mode')) {
+        $('st-start-mode').onchange = (e) => {
+          safeStore.setItem('orto_start_mode', e.target.value);
+          showToast('Startup view saved');
+        };
+      }
       $('st-close').onclick = () => closeModal();
       $('st-export').onclick = async () => {
         showToast('Exporting…');
@@ -9081,7 +10492,7 @@ print("Welcome to Orto!")
       root.onSpaces(() => root.spaces().then((l) => {
         spaceList = l;
         const waiting = l.filter((x) => x.status === 'pending').length;
-        document.getElementById('count-spaces').textContent = waiting ? waiting + ' new' : '';
+        updateSpaceUi(waiting);
         if (currentSpace && !l.some((x) => x.id === currentSpace.id && x.status === 'active')) { showToast('You no longer have access to ' + currentSpace.name); switchSpace(null); }
         if (document.getElementById('sp-modal')) drawSpaces();
       }).catch(() => { }));
@@ -9115,10 +10526,13 @@ print("Welcome to Orto!")
       selectedNoteId = null; filesCache = []; filesGroups = { folders: [], albums: [], playlists: [] }; filesFolder = filesAlbum = mediaPlaylist = null;
       invalidateEditorCache();
       document.querySelectorAll('.nav-count').forEach((el) => { if (el.id !== 'count-spaces') el.textContent = el.id === 'count-garden' ? '' : '0'; });
-      document.getElementById('space-label').textContent = currentSpace ? currentSpace.name : 'Personal';
-      openOrtoApp();
-      syncStart(); loadNotes(); loadProjects(); loadCalendar(); loadBlog(); loadBookmarks(); loadContacts(); loadSecrets(); loadFeeds(); loadTasks();
-      os.listFiles().then(files => { if (os === next) { filesCache = files; updateFileCounts(files); } }).catch(() => {});
+      updateSpaceUi();
+      if (workspaceMode === 'app' && activeApp === 'blog' && currentSpace) enterLauncher({ push: true });
+      else if (workspaceMode === 'app' && activeApp) openSingleApp(activeApp, { push: false });
+      else if (workspaceMode === 'organizer') enterOrganizer(currentViewId === 'blog' && currentSpace ? 'notes' : currentViewId, { push: false });
+      else enterLauncher({ push: false });
+      syncStart();
+      loadAllCollections(workspaceMode === 'app' ? activeApp : null);
       if (document.getElementById('sp-modal')) drawSpaces();
     }
 
@@ -9324,6 +10738,7 @@ print("Welcome to Orto!")
 
     function openTasks() {
       closeAllViews();
+      currentViewId = 'tasks';
       tasksMode = true;
       document.body.classList.add('tasks-mode');
       document.querySelectorAll('.sidebar-nav .nav-item').forEach(el => el.classList.remove('active'));
@@ -9390,7 +10805,7 @@ print("Welcome to Orto!")
         + `<path d="M-12 0H12L15-18H-15Z" fill="#c1663a"/><rect x="-17" y="-22" width="34" height="6" rx="2" fill="#d97b4a"/><path d="M-10-4H10" stroke="#a24e28" stroke-opacity=".5"/>`;
     }
 
-    function openGarden() { openPane('garden-mode', 'nav-garden', renderGarden); }
+    function openGarden() { openPane('garden-mode', 'nav-garden', renderGarden, () => { currentViewId = 'garden'; }); }
     function closeGarden() {
       document.body.classList.remove('garden-mode');
       document.getElementById('nav-garden')?.classList.remove('active');
@@ -9493,7 +10908,7 @@ print("Welcome to Orto!")
         oldSecrets && ['ti-key', `${plural(oldSecrets, 'secret is', 'secrets are')} older than a year: rocks in your field. Rotate them.`, 'secrets'],
         unread && ['ti-leaf', `${plural(unread, 'unread feed item', 'unread feed items')} piling up as leaves.`, 'feeds'],
       ].filter(Boolean);
-      const go = { tasks: 'openTasks()', secrets: 'openSecrets()', feeds: 'openFeeds()' };
+      const go = { tasks: "navigateToApp('tasks')", secrets: "navigateToApp('secrets')", feeds: "navigateToApp('feeds')" };
       document.getElementById('garden-tips').innerHTML = tips.length
         ? tips.map(([i, t, g]) => `<div class="gd-tip"><i class="ti ${i}"></i><span>${escapeHtml(t)}</span>${g ? `<button class="cal-btn" onclick="${go[g]}">Open ${g}</button>` : ''}</div>`).join('')
         : `<div class="gd-tip ok"><i class="ti ti-plant-2"></i><span>Everything is thriving. Enjoy the view.</span></div>`;
@@ -10352,6 +11767,7 @@ print("Welcome to Orto!")
 
     function openProjects(projectSoul = null) {
       closeAllViews();
+      currentViewId = 'projects';
       projectsMode = true;
       if (projectSoul && projects[projectSoul] && !projects[projectSoul].trash) selectedProjectId = projectSoul;
       document.body.classList.add('projects-mode');
@@ -10968,7 +12384,8 @@ print("Welcome to Orto!")
     }
 
     function projCreateNote(projectSoul) {
-      setFilter('all');
+      if (workspaceMode === 'app' && activeApp !== 'notes') openSingleApp('notes');
+      else setFilter('all');
       createNewNote(projectSoul);
     }
 
