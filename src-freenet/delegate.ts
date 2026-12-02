@@ -45,7 +45,7 @@ function api(): Promise<FreenetWsApi> {
       dropSocket("delegate connect timeout");
       reject(new Error("delegate connect timeout"));
     }, CONNECT_TIMEOUT_MS);
-    const token = new URLSearchParams(loc.search).get("authToken") || undefined;
+    const token = new URLSearchParams(loc.search).get("authToken") ?? ""; // "" not undefined: on undefined the SDK reads document.cookie, which throws in the sandboxed page
     a = new FreenetWsApi(url, {
       onContractPut() {}, onContractGet() {}, onContractUpdate() {}, onContractUpdateNotification() {}, onContractNotFound() {},
       onDelegateResponse: (r) => waiters.shift()?.resolve(r), // replies carry no id: one request at a time
