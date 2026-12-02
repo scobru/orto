@@ -6184,8 +6184,8 @@
     // Orto key and the Viso sign-in. Optional: without a delegate everything falls back to page storage as before.
     const NODE_SECRET = 'orto-secret', NODE_VISO = 'orto-viso-session', NODE_VISO_EPRIV = 'orto-viso-epriv', NODE_VISO_NONCE = 'orto-viso-nonce'; // the delegate only accepts letters, digits, ':' and '-'
     const nodeKeep = (k, v) => (window.FreenetDelegate ? window.FreenetDelegate.nodePut(k, v) : Promise.resolve(false));
-    const nodeRead = (k, ms = 6000) => (window.FreenetDelegate ? Promise.race([window.FreenetDelegate.nodeGet(k), new Promise((r) => setTimeout(() => r(null), ms))]) : Promise.resolve(null));
-    const nodeKeepSoon = (k, v, ms = 4000) => Promise.race([nodeKeep(k, v), new Promise((r) => setTimeout(() => r(false), ms))]);
+    const nodeRead = (k, ms = 8500) => (window.FreenetDelegate ? Promise.race([window.FreenetDelegate.nodeGet(k), new Promise((r) => setTimeout(() => r(null), ms))]) : Promise.resolve(null));
+    const nodeKeepSoon = (k, v, ms = 8500) => Promise.race([nodeKeep(k, v), new Promise((r) => setTimeout(() => r(false), ms))]);
 
     // Put back into page storage what the node kept. `haveKey` = a key already arrived another way (URL hash), which wins.
     async function restoreFromNode(haveKey) {
@@ -12560,8 +12560,25 @@ print("Welcome to Orto!")
       const esk = (hashStr.match(/(?:^|[#&])esk=([0-9a-fA-F.]+)/) || [])[1];
       let skMatch = null, skErr = null;
       if (esk) { try { skMatch = await visoOpenEsk(esk, urlParams.get('challenge')); } catch (err) { skErr = err; } }
-      const sk = skMatch || (skErr ? null : (safeStore.getItem('orto_freenet_secret') || (await nodeRead(NODE_SECRET))));
+      let sk = skMatch || (skErr ? null : (safeStore.getItem('orto_freenet_secret') || (await nodeRead(NODE_SECRET))));
       const q = new URLSearchParams(location.search);
+      if (!sk && skErr) {
+        // Reloading a Freenet tab while ?viso=ok&pk=...#esk=... is still in the outer URL bar hits an already-burned esk;
+        // if we already hold the verified key and matching delegation for this exact callback, resume cleanly.
+        await restoreFromNode(false);
+        const savedSk = safeStore.getItem('orto_freenet_secret');
+        if (savedSk && /^[0-9a-fA-F]{64}$/.test(savedSk)) {
+          try {
+            const { pubHex } = await ed25519KeyPair(savedSk);
+            const del = savedDelegation(pubHex);
+            const persona = (q.get('pk') || '').toLowerCase();
+            if (del && del.persona === persona && del.cert?.sig === (q.get('sig') || '') && del.cert?.challenge === (q.get('challenge') || '')) {
+              sk = savedSk;
+              skErr = null;
+            }
+          } catch (_) {}
+        }
+      }
       try { history.replaceState(null, '', appUrl()); } catch (_) {}
       try {
         if (skErr) throw skErr;
