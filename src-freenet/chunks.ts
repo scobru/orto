@@ -82,7 +82,7 @@ export function api(): Promise<FreenetWsApi> {
       },
     };
     const loc = typeof globalThis.location !== "undefined" ? globalThis.location : null;
-    const token = (loc ? new URLSearchParams(loc.search).get("authToken") : null) || undefined;
+    const token = loc ? (new URLSearchParams(loc.search).get("authToken") ?? "") : ""; // "" not undefined: on undefined the SDK reads document.cookie, which throws in the sandboxed page
     a = new FreenetWsApi(url, h, token);
     activeApi = a;
     connectTimer = setTimeout(() => {
