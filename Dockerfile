@@ -1,6 +1,6 @@
 FROM node:22-slim
 WORKDIR /app
-COPY server.js orto.js demo.js freenet-sync.js ./
+COPY server.js orto.js ml-kem768.js demo.js freenet-sync.js ./
 COPY web ./web
 COPY contracts ./contracts
 COPY scripts ./scripts

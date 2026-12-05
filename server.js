@@ -440,9 +440,10 @@ export function createServer(opts = {}) {
       const me = q.userByName.get(u.name);
       if (req.method === 'GET') return json(200, { pub: me.pub || null, priv: me.priv || null });
       if (req.method === 'POST') {
-        const { pub, priv } = await readJson(req, 1e4);
-        if (typeof pub !== 'string' || typeof priv !== 'string' || !priv.startsWith('e1.') || pub.length > 200 || priv.length > 2000) throw new HttpError(400, 'Bad keys');
-        if (me.pub && me.pub !== pub) throw new HttpError(409, 'Keys already set'); // the public key never changes: spaces were wrapped for it
+        const { pub, priv } = await readJson(req, 16384);
+        if (typeof pub !== 'string' || typeof priv !== 'string' || !priv.startsWith('e1.') || pub.length > 2500 || priv.length > 8000) throw new HttpError(400, 'Bad keys');
+        const isPqUpgrade = me.pub && !me.pub.startsWith('pq1.') && pub.startsWith('pq1.' + me.pub + '.') && pub.split('.').length === 3;
+        if (me.pub && me.pub !== pub && !isPqUpgrade) throw new HttpError(409, 'Keys already set'); // the P-256 key never changes; only 1-way pq1 upgrade is allowed
         q.setKeys.run(pub, priv, me.id);
         return json(200, { ok: true });
       }
@@ -451,7 +452,7 @@ export function createServer(opts = {}) {
     // Shared spaces: a space is a set of collections and files under its own key, handed to members wrapped for their public key.
     // Roles: owner (everything), editor (read + write), viewer (read). The server enforces roles; it never sees a key.
     if (a === 'sp') {
-      const ROLES = ['editor', 'viewer'], wrapOk = (w) => typeof w === 'string' && w.startsWith('w1.') && w.length < 2000;
+      const ROLES = ['editor', 'viewer'], wrapOk = (w) => typeof w === 'string' && (w.startsWith('w1.') || w.startsWith('w2.')) && w.length < 6000;
       const poke = (uid) => emit(uid, { coll: '_spaces' });
       if (!b) {
         if (req.method === 'GET') return json(200, q.mySpaces.all(u.user_id));
@@ -755,9 +756,10 @@ ${posts.map((p) => {
     // /models/* is the models folder (default <data>/models, or ORTO_MODELS): optional add-ons installed by the admin (scripts/install-gist.mjs); nothing else of the data folder is reachable
     const root = rel.startsWith('/models/') ? modelsDir : webDir;
     if (root !== webDir) rel = rel.slice('/models'.length);
-    // the SDK lives next to this file (not in web/) so the CLI and the browser share one copy
-    const file = rel === '/orto.js' && root === webDir ? path.join(here, 'orto.js') : path.normalize(path.join(root, rel));
-    if ((!(rel === '/orto.js' && root === webDir) && !file.startsWith(root + path.sep)) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    // the SDK and vendored ML-KEM-768 helper live next to this file so the CLI and browser share one copy
+    const isRootSdk = (rel === '/orto.js' || rel === '/ml-kem768.js') && root === webDir;
+    const file = isRootSdk ? path.join(here, rel.slice(1)) : path.normalize(path.join(root, rel));
+    if ((!isRootSdk && !file.startsWith(root + path.sep)) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       return res.end('Not found');
     }

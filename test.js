@@ -765,6 +765,32 @@ console.log('Shared spaces');
   // owner creates a space; every collection and files work on the view
   const sp = await ann.createSpace('Family');
   assert.equal(sp.spaceName, 'Family'); assert.equal(sp.spaceRole, 'owner');
+  assert.ok((await ann._json('GET', '/keys')).pub.startsWith('pq1.'), 'new space keys are hybrid P-256 + ML-KEM-768');
+  assert.ok((await ann._json('GET', '/sp')).every((m) => m.wrapped.startsWith('w2.')), 'new space wraps use hybrid w2 format');
+  // legacy P-256 user upgrades 1-way to pq1. while keeping existing w1. space readable
+  const leg = await client('leg', 'pw-leg');
+  {
+    const db = new DatabaseSync(path.join(dir, 'orto.db'));
+    db.prepare("UPDATE users SET pub = NULL, priv = NULL WHERE name = 'leg'").run();
+    db.close();
+  }
+  const legEc = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveKey', 'deriveBits']);
+  const legPub = Buffer.from(await crypto.subtle.exportKey('raw', legEc.publicKey)).toString('base64');
+  const legPriv = Buffer.from(await crypto.subtle.exportKey('pkcs8', legEc.privateKey)).toString('base64');
+  await leg._json('POST', '/keys', { pub: legPub, priv: await leg.encrypt(legPriv) });
+  const legEph = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveKey']);
+  const legWrapKey = await crypto.subtle.deriveKey({ name: 'ECDH', public: legEc.publicKey }, legEph.privateKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  const legIv = crypto.getRandomValues(new Uint8Array(12));
+  const legCt = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: legIv }, legWrapKey, new TextEncoder().encode(JSON.stringify({ name: 'OldSpace', key: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url') }))));
+  const legE1 = 'e1.' + Buffer.concat([legIv, legCt]).toString('base64');
+  const legW1 = 'w1.' + Buffer.from(await crypto.subtle.exportKey('raw', legEph.publicKey)).toString('base64') + '.' + legE1;
+  const { id: legSid } = await leg._json('POST', '/sp', { wrapped: legW1 });
+  leg._kpc = null;
+  const legSpaces = await leg.spaces();
+  assert.equal(legSpaces.find((s) => s.id === legSid)?.name, 'OldSpace', 'legacy w1. space still opens after pq1. upgrade');
+  const legKeysAfter = await leg._json('GET', '/keys');
+  assert.ok(legKeysAfter.pub.startsWith('pq1.' + legPub + '.'), 'legacy P-256 pub auto-upgrades 1-way to pq1.');
+  await assert.rejects(leg._json('POST', '/keys', { pub: 'pq1.DIFFERENT.abc', priv: legKeysAfter.priv }), (e) => e.status === 409, 'cannot swap P-256 key');
   const note = await sp.writeVaultNote({ title: 'Shopping', body: 'milk' });
   await sp.writeTask({ title: 'Book flights' });
   await sp.writeCalendarEvent({ title: 'Trip', start: '2026-12-01T10:00:00Z' });

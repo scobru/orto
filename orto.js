@@ -7,6 +7,8 @@
  * derived from the same login, so it can never decrypt your data. Only blog posts are public.
  */
 
+import { ml_kem768 } from './ml-kem768.js';
+
 const env = (globalThis.process && globalThis.process.env) || {};
 export const DEFAULT_SERVER = 'https://orto.scobrudot.dev';
 
@@ -206,7 +208,7 @@ const COLLECTIONS = ['vault', 'projects', 'calendar', 'tasks', 'bookmarks', 'con
 const VAULT_COLLS = [...COLLECTIONS, 'posts', 'spaces']; // `spaces`: one encrypted record, the list of your Freenet spaces
 const toVault = (coll, rec) => rec && coll === 'posts' && !rec.deleted ? { ...rec, data: JSON.stringify(rec) } : rec;
 const toB64u = (u8) => toB64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const fromB64u = (b) => fromB64(b.replace(/-/g, '+').replace(/_/g, '/'));
+const fromB64u = (b) => { const s = b.replace(/-/g, '+').replace(/_/g, '/'); return fromB64(s + '='.repeat((4 - s.length % 4) % 4)); };
 const aesKey = (raw) => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
 const seal = async (key, value) => {
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -219,22 +221,75 @@ const unseal = async (key, cipher) => {
   const raw = fromB64(cipher.slice(3));
   return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.subarray(0, 12) }, key, raw.subarray(12))));
 };
-// Shared spaces. A space has one random AES key; each member holds it wrapped for their own ECDH (P-256) public key:
-// "w1.<ephemeral public key>.<e1 ciphertext>", ECDH with an ephemeral key, so only the owner of the private key can open it.
+// Shared spaces. A space has one random AES key; each member holds it wrapped for their own public key:
+// - Hybrid v2 (default): pub "pq1.<p256_b64>.<mlkem768_ek_b64u>", wrapped "w2.<ephP256_b64>.<mlkem768_ct_b64u>.<e1 ciphertext>"
+//   with HKDF-SHA256(ssP256 || ssMlKem768, salt = ephP256 || mlkem768Ct, info = "orto-space-wrap-v2") -> AES-256-GCM.
+// - Legacy v1: pub "<p256_b64>", wrapped "w1.<ephP256_b64>.<e1 ciphertext>" (ECDH P-256 only, still unwrapped for pre-migration spaces).
 const ECDH = { name: 'ECDH', namedCurve: 'P-256' };
+const KEM_EK_LEN = 1184;
+const KEM_CT_LEN = 1088;
+const WRAP_V2_INFO = new TextEncoder().encode('orto-space-wrap-v2');
+const concatBytes = (a, b) => { const out = new Uint8Array(a.length + b.length); out.set(a, 0); out.set(b, a.length); return out; };
+const parsePub = (pub) => {
+  const s = String(pub ?? '');
+  if (s.startsWith('pq1.')) {
+    const parts = s.split('.');
+    if (parts.length !== 3) throw new Error('Malformed hybrid public key');
+    const kek = fromB64u(parts[2]);
+    if (kek.length !== KEM_EK_LEN) throw new Error('Malformed ML-KEM-768 public key');
+    return { p256: parts[1], kek };
+  }
+  return { p256: s, kek: null };
+};
+const deriveHybridWrapKey = async (ssP256, ssPq, ephRaw, kemCt) => {
+  const ikm = await crypto.subtle.importKey('raw', concatBytes(ssP256, ssPq), 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: concatBytes(ephRaw, kemCt), info: WRAP_V2_INFO },
+    ikm,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+};
 const wrapFor = async (pub, payload) => {
+  const { p256, kek } = parsePub(pub);
+  const peerKey = await crypto.subtle.importKey('raw', fromB64(p256), ECDH, false, []);
+  if (kek) {
+    const eph = await crypto.subtle.generateKey(ECDH, true, ['deriveBits']);
+    const ephRaw = new Uint8Array(await crypto.subtle.exportKey('raw', eph.publicKey));
+    const ssP256 = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: peerKey }, eph.privateKey, 256));
+    const { cipherText: kemCt, sharedSecret: ssPq } = ml_kem768.encapsulate(kek);
+    const k = await deriveHybridWrapKey(ssP256, ssPq, ephRaw, kemCt);
+    return 'w2.' + toB64(ephRaw) + '.' + toB64u(kemCt) + '.' + await seal(k, payload);
+  }
   const eph = await crypto.subtle.generateKey(ECDH, true, ['deriveKey']);
-  const k = await crypto.subtle.deriveKey({ name: 'ECDH', public: await crypto.subtle.importKey('raw', fromB64(pub), ECDH, false, []) }, eph.privateKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  const k = await crypto.subtle.deriveKey({ name: 'ECDH', public: peerKey }, eph.privateKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
   return 'w1.' + toB64(new Uint8Array(await crypto.subtle.exportKey('raw', eph.publicKey))) + '.' + await seal(k, payload);
 };
-const unwrap = async (priv, wrapped) => {
-  const [, eph, ...rest] = String(wrapped).split('.');
+const unwrap = async (kpOrPriv, wrapped) => {
+  const priv = kpOrPriv?.priv ?? kpOrPriv;
+  const kemDk = kpOrPriv?.kemDk ?? null;
+  const s = String(wrapped);
+  if (s.startsWith('w2.')) {
+    const [, ephB64, kemCtB64u, ...rest] = s.split('.');
+    if (!kemDk || !ephB64 || !kemCtB64u) throw new Error('ML-KEM-768 private key required');
+    const ephRaw = fromB64(ephB64), kemCt = fromB64u(kemCtB64u);
+    if (kemCt.length !== KEM_CT_LEN) throw new Error('Malformed ML-KEM-768 ciphertext');
+    const peerKey = await crypto.subtle.importKey('raw', ephRaw, ECDH, false, []);
+    const ssP256 = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: peerKey }, priv, 256));
+    const ssPq = ml_kem768.decapsulate(kemCt, kemDk);
+    const k = await deriveHybridWrapKey(ssP256, ssPq, ephRaw, kemCt);
+    return unseal(k, rest.join('.'));
+  }
+  const [, eph, ...rest] = s.split('.');
   const k = await crypto.subtle.deriveKey({ name: 'ECDH', public: await crypto.subtle.importKey('raw', fromB64(eph), ECDH, false, []) }, priv, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
   return unseal(k, rest.join('.'));
 };
 /** Short text to compare out of band (call, chat) before trusting someone's public key: the server hands out the keys, so it could swap one. */
 export async function fingerprint(pub) {
-  const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', fromB64(pub)))].slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('');
+  const { p256, kek } = parsePub(pub);
+  const raw = kek ? concatBytes(fromB64(p256), kek) : fromB64(p256);
+  const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', raw))].slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('');
   return h.replace(/(.{4})(?=.)/g, '$1 ');
 }
 const SPACE_ROLES = ['editor', 'viewer'];
@@ -1393,34 +1448,68 @@ export class Orto {
   // the same methods (writeVaultNote, uploadFile, onTask...) but on the space's data. Members hold the key wrapped for their public key,
   // invite links carry it in the #fragment, so the server never sees it. Roles: owner, editor (read + write), viewer (read).
 
-  /** Your key pair for spaces, made at first login: the public key is in clear on the server, the private one sealed with your own key. */
+  /** Your hybrid P-256 + ML-KEM-768 key pair for spaces, made at first login (auto-upgrades legacy P-256 keys in place while preserving P-256 so existing w1 spaces stay readable). */
   async _kp() {
     if (this._base) return this._base._kp();
     if (this._kpc) return this._kpc;
     this._needKey();
+    const makeHybrid = async () => {
+      const kp = await crypto.subtle.generateKey(ECDH, true, ['deriveKey', 'deriveBits']);
+      const p256Pub = toB64(new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey)));
+      const p256Priv = toB64(new Uint8Array(await crypto.subtle.exportKey('pkcs8', kp.privateKey)));
+      const kem = ml_kem768.keygen();
+      return {
+        pub: 'pq1.' + p256Pub + '.' + toB64u(kem.publicKey),
+        privPayload: { v: 2, p256: p256Priv, kem: toB64u(kem.secretKey) },
+        priv: kp.privateKey,
+        kemDk: kem.secretKey,
+      };
+    };
+    const loadStored = async (pub, sealedPriv, saveUpgraded) => {
+      const dec = await this.decrypt(sealedPriv);
+      if (dec && typeof dec === 'object' && dec.v === 2 && typeof dec.p256 === 'string' && typeof dec.kem === 'string') {
+        const priv = await crypto.subtle.importKey('pkcs8', fromB64(dec.p256), ECDH, false, ['deriveKey', 'deriveBits']);
+        return { pub, priv, kemDk: fromB64u(dec.kem) };
+      }
+      const priv = await crypto.subtle.importKey('pkcs8', fromB64(dec), ECDH, false, ['deriveKey', 'deriveBits']);
+      if (!String(pub).startsWith('pq1.')) {
+        const kem = ml_kem768.keygen();
+        const nextPub = 'pq1.' + pub + '.' + toB64u(kem.publicKey);
+        const nextPriv = await this.encrypt({ v: 2, p256: dec, kem: toB64u(kem.secretKey) });
+        try {
+          await saveUpgraded(nextPub, nextPriv);
+          return { pub: nextPub, priv, kemDk: kem.secretKey };
+        } catch (e) {
+          if (e?.status !== 400 && e?.status !== 409) throw e;
+        }
+      }
+      return { pub, priv, kemDk: null };
+    };
     if (this.mode === 'freenet') {
       const stored = this._safeStorageGet('orto_ecdh_kp');
       if (stored) {
         try {
           const parsed = JSON.parse(stored);
-          const priv = await crypto.subtle.importKey('pkcs8', fromB64(await this.decrypt(parsed.priv)), ECDH, false, ['deriveKey']);
-          return (this._kpc = { pub: parsed.pub, priv });
+          return (this._kpc = await loadStored(parsed.pub, parsed.priv, (pub, priv) => {
+            this._safeStorageSet('orto_ecdh_kp', JSON.stringify({ pub, priv }));
+          }));
         } catch (_) {}
       }
-      const kp = await crypto.subtle.generateKey(ECDH, true, ['deriveKey']);
-      const pub = toB64(new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey)));
-      const priv = toB64(new Uint8Array(await crypto.subtle.exportKey('pkcs8', kp.privateKey)));
-      this._safeStorageSet('orto_ecdh_kp', JSON.stringify({ pub, priv: await this.encrypt(priv) }));
-      return (this._kpc = { pub, priv: kp.privateKey });
+      const h = await makeHybrid();
+      this._safeStorageSet('orto_ecdh_kp', JSON.stringify({ pub: h.pub, priv: await this.encrypt(h.privPayload) }));
+      return (this._kpc = { pub: h.pub, priv: h.priv, kemDk: h.kemDk });
     }
     for (let tries = 0; ; tries++) {
       const me = await this._json('GET', '/keys');
-      if (me.pub && me.priv) return (this._kpc = { pub: me.pub, priv: await crypto.subtle.importKey('pkcs8', fromB64(await this.decrypt(me.priv)), ECDH, false, ['deriveKey']) });
-      const kp = await crypto.subtle.generateKey(ECDH, true, ['deriveKey']);
-      const pub = toB64(new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey)));
-      try { await this._json('POST', '/keys', { pub, priv: await this.encrypt(toB64(new Uint8Array(await crypto.subtle.exportKey('pkcs8', kp.privateKey)))) }); }
+      if (me.pub && me.priv) {
+        return (this._kpc = await loadStored(me.pub, me.priv, async (pub, priv) => {
+          await this._json('POST', '/keys', { pub, priv });
+        }));
+      }
+      const h = await makeHybrid();
+      try { await this._json('POST', '/keys', { pub: h.pub, priv: await this.encrypt(h.privPayload) }); }
       catch (e) { if (e.status === 409 && tries < 2) continue; throw e; } // another device was first: use its keys
-      return (this._kpc = { pub, priv: kp.privateKey });
+      return (this._kpc = { pub: h.pub, priv: h.priv, kemDk: h.kemDk });
     }
   }
 
@@ -1454,7 +1543,7 @@ export class Orto {
       return Promise.all(list.map(async (m) => {
         let name = m.name;
         if (!name && m.wrapped) {
-          try { const p = await unwrap(kp.priv, m.wrapped); name = p.name; } catch (_) { name = '(unreadable)'; }
+          try { const p = await unwrap(kp, m.wrapped); name = p.name; } catch (_) { name = '(unreadable)'; }
         }
         return {
           id: m.id,
@@ -1466,7 +1555,7 @@ export class Orto {
         };
       }));
     }
-    return Promise.all((await this._json('GET', '/sp')).map(async (m) => ({ id: m.id, name: (await unwrap(kp.priv, m.wrapped).catch(() => ({}))).name || '(unreadable)', role: m.role, status: m.status, invitedBy: m.invitedBy, createdAt: m.createdAt })));
+    return Promise.all((await this._json('GET', '/sp')).map(async (m) => ({ id: m.id, name: (await unwrap(kp, m.wrapped).catch(() => ({}))).name || '(unreadable)', role: m.role, status: m.status, invitedBy: m.invitedBy, createdAt: m.createdAt })));
   }
 
   async createSpace(name) {
@@ -1499,7 +1588,7 @@ export class Orto {
       if (m.rawKey) {
         raw = fromB64u(m.rawKey);
       } else if (m.wrapped) {
-        const p = await unwrap(kp.priv, m.wrapped);
+        const p = await unwrap(kp, m.wrapped);
         raw = fromB64u(p.key);
       } else {
         throw new Error('Space key missing');
@@ -1529,7 +1618,7 @@ export class Orto {
     const m = (await base._json('GET', '/sp')).find((x) => x.id === Number(id));
     if (!m) throw new Error('No such space: ' + id);
     if (m.status !== 'active') throw new Error('Accept the invitation first');
-    const p = await unwrap(kp.priv, m.wrapped), raw = fromB64u(p.key), prevRaw = p.prev ? fromB64u(p.prev) : null;
+    const p = await unwrap(kp, m.wrapped), raw = fromB64u(p.key), prevRaw = p.prev ? fromB64u(p.prev) : null;
     const v = Object.create(base);
     Object.assign(v, { key: await aesKey(raw), _raw: raw, _prevRaw: prevRaw, _prev: prevRaw && await aesKey(prevRaw), _base: base, _space: m.id, _role: m.role, spaceId: m.id, spaceName: p.name, spaceRole: m.role, _subs: null, _abort: null, _closed: false });
     (base._views ??= new Set()).add(v);
@@ -1742,7 +1831,7 @@ export class Orto {
       let data;
       try { data = JSON.parse(new TextDecoder().decode(fromB64u(rawPayload))); } catch (_) {}
       if (!data?.w) throw new Error('Invalid direct invite payload');
-      const unwrapped = await unwrap(kp.priv, data.w);
+      const unwrapped = await unwrap(kp, data.w);
       if (!unwrapped?.key) throw new Error('Could not decrypt invite: this invite was encrypted for a different public key');
       const spaceId = data.id || ('sp_' + Date.now().toString(36));
       let list = [];
