@@ -112,6 +112,9 @@ function requireCredentials() {
   return { user, pass };
 }
 
+// two-factor code (or recovery code) for accounts that have it on
+const otp = str(flags.otp) || ev('OTP') || null;
+
 // a bare `--folder` (or --folder '') arrives as `true`: it means "no folder"
 const grp = (v) => (v === true ? '' : v);
 
@@ -270,6 +273,7 @@ Usage:
   node cli.js identity [--user <user> --pass <pass>]   # check login, print username + server
 
   node cli.js password-change [--user <user> --pass <pass>] --new <new password>   # re-encrypts everything; export first
+  node cli.js 2fa [--user <user> --pass <pass>] [--otp <code>] --action <status|setup|enable|disable> [--code <code>]   # two-factor sign-in: setup, then enable --code from your authenticator
   node cli.js export [--user <user> --pass <pass>] --out <backup.json> [--no-files]    # everything decrypted, for backup/migration (keep it safe)
   node cli.js import [--user <user> --pass <pass>] --file <backup.json>                # into this account, on this server
 
@@ -385,7 +389,7 @@ Pagination & formatting options (read commands):
 
 Credentials:
   Flags:     --user <user> --pass <pass> (or -u <user>)
-  Env vars:  ORTO_USER and ORTO_PASS (or ORTO_USERNAME / ORTO_PASSWORD)
+  Env vars:  ORTO_USER and ORTO_PASS (or ORTO_USERNAME / ORTO_PASSWORD), ORTO_OTP (or --otp) for an account with two-factor sign-in
   Files:     .env in skill directory or current working directory (or --env <path>)
 
 Backend & Server (all commands):
@@ -481,16 +485,24 @@ Backend & Server (all commands):
 
     case 'identity': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       console.log(JSON.stringify({ username: os.username, blog: `${server}/blog/${os.pub}`, server }, null, 2));
       process.exit(0);
+      break;
+    }
+
+    case '2fa': { // two-factor sign-in: --action status | setup | enable --code <6 digits> | disable --code <code>
+      const { user, pass } = requireCredentials();
+      await os.login(user, pass, { otp });
+      console.log(JSON.stringify(await os.twoFactor(str(flags.action) || 'status', str(flags.code) || null), null, 2));
+      safeExit(0);
       break;
     }
 
     case 'password-change': {
       if (typeof flags.new !== 'string') throw new Error('--new <new password> is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       console.log(JSON.stringify(await os.changePassword(flags.new), null, 2));
       safeExit(0);
       break;
@@ -499,7 +511,7 @@ Backend & Server (all commands):
     case 'export': {
       if (typeof flags.out !== 'string') throw new Error('--out <file.json> is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const dump = await os.exportAll({ files: !flags['no-files'] });
       fs.writeFileSync(flags.out, JSON.stringify(dump), { mode: 0o600 }); // plaintext of everything: owner-only
       console.log(JSON.stringify({ out: flags.out, records: Object.values(dump.collections).flat().length, posts: dump.posts.length, files: Object.keys(dump.files).length }, null, 2));
@@ -510,7 +522,7 @@ Backend & Server (all commands):
     case 'import': {
       if (typeof flags.file !== 'string') throw new Error('--file <backup.json> is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       console.log(JSON.stringify(await os.importAll(JSON.parse(fs.readFileSync(flags.file, 'utf8'))), null, 2));
       safeExit(0);
       break;
@@ -520,7 +532,7 @@ Backend & Server (all commands):
     case 'space-leave': case 'space-link': case 'space-links': case 'space-unlink': case 'space-join': case 'space-copy': case 'space-delete': {
       const need = (k) => { if (typeof flags[k] !== 'string') throw new Error(`--${k} is required.`); return flags[k]; };
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       let out;
       if (cmd === 'space-list') out = await os.spaces();
       else if (cmd === 'space-create') { const sp = await os.createSpace(need('name')); out = { id: sp.spaceId, name: sp.spaceName }; }
@@ -549,7 +561,7 @@ Backend & Server (all commands):
       const k = cmd === 'share-note' ? 'soul' : 'id';
       if (typeof flags[k] !== 'string') throw new Error(`--${k} is required.`);
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       console.log(JSON.stringify(await (cmd === 'share-note' ? os.shareNote(flags.soul) : os.shareFile(flags.id)), null, 2));
       safeExit(0);
       break;
@@ -557,7 +569,7 @@ Backend & Server (all commands):
 
     case 'share-list': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       console.log(JSON.stringify(await os.listShares(), null, 2));
       safeExit(0);
       break;
@@ -566,7 +578,7 @@ Backend & Server (all commands):
     case 'share-revoke': {
       if (typeof flags.id !== 'string') throw new Error('--id is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       console.log(JSON.stringify(await os.unshare(flags.id), null, 2));
       safeExit(0);
       break;
@@ -589,7 +601,7 @@ Backend & Server (all commands):
     case 'file-upload': {
       if (typeof flags.file !== 'string') throw new Error('--file is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const opts = { folder: grp(flags.folder), album: grp(flags.album), playlist: grp(flags.playlist) };
       // big files go up in encrypted chunks read from disk piece by piece (and can be played while they download); --plain keeps the old single blob
       const res = !flags.plain && fs.statSync(flags.file).size > 4 * 1024 * 1024
@@ -602,7 +614,7 @@ Backend & Server (all commands):
 
     case 'file-list': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       // thumbs are huge base64 blobs: drop them from the listing
       const files = (await os.listFiles()).map(({ thumb, ...f }) => f)
         .filter((f) => (grp(flags.folder) === undefined || (f.folder || '') === grp(flags.folder) || (f.folder || '').startsWith(grp(flags.folder) + '/'))
@@ -616,7 +628,7 @@ Backend & Server (all commands):
     case 'file-move': { // --folder / --album set it, '' clears it, leaving a flag out keeps it
       if (typeof flags.id !== 'string') throw new Error('--id is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const { thumb, ...meta } = await os.moveFile(flags.id, { folder: grp(flags.folder), album: grp(flags.album), playlist: grp(flags.playlist) });
       console.log(JSON.stringify(meta, null, 2));
       safeExit(0);
@@ -626,7 +638,7 @@ Backend & Server (all commands):
     case 'file-download': {
       if (typeof flags.id !== 'string' || typeof flags.out !== 'string') throw new Error('--id and --out are required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       fs.writeFileSync(flags.out, await os.downloadFile(flags.id));
       console.log(JSON.stringify({ id: flags.id, out: flags.out }, null, 2));
       safeExit(0);
@@ -636,7 +648,7 @@ Backend & Server (all commands):
     case 'file-delete': {
       if (typeof flags.id !== 'string') throw new Error('--id is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       console.log(JSON.stringify(await os.deleteFile(flags.id), null, 2));
       safeExit(0);
       break;
@@ -649,7 +661,7 @@ Backend & Server (all commands):
         throw new Error('--title and --body (or --content) are required.');
       }
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const res = await os.writeVaultNote({
         title,
         body,
@@ -666,7 +678,7 @@ Backend & Server (all commands):
     case 'vault-get': {
       if (!flags.soul) throw new Error('--soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const note = await os.getVaultNote(flags.soul);
       if (!note) {
         console.error(JSON.stringify({ error: 'Note not found: ' + flags.soul }));
@@ -679,7 +691,7 @@ Backend & Server (all commands):
 
     case 'vault-read': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       let notes = flags.project && await os.getProject(flags.project)
         ? await os.notesForProject(flags.project)
         : await os.readVaultNotes({ projectId: flags.project || null });
@@ -703,7 +715,7 @@ Backend & Server (all commands):
     case 'vault-delete': {
       if (!flags.soul) throw new Error('--soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const res = await os.deleteVaultNote(flags.soul);
       console.log(JSON.stringify(res, null, 2));
       safeExit(0);
@@ -718,7 +730,7 @@ Backend & Server (all commands):
       const start = str(flags.start) || str(flags.from);
       if (!title || !start) throw new Error('--title and --start (or --from) are required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const res = await os.writeCalendarEvent({
         title,
         start,
@@ -738,7 +750,7 @@ Backend & Server (all commands):
     case 'calendar-get': {
       if (!flags.soul) throw new Error('--soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const ev = await os.getCalendarEvent(flags.soul);
       if (!ev) {
         console.error(JSON.stringify({ error: 'Event not found: ' + flags.soul }));
@@ -751,7 +763,7 @@ Backend & Server (all commands):
 
     case 'calendar-read': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const evs = await os.readCalendarEvents({ from: flags.from, to: flags.to, projectId: flags.project || null });
       outputResults(evs, flags);
       process.exit(0);
@@ -761,7 +773,7 @@ Backend & Server (all commands):
     case 'calendar-delete': {
       if (!flags.soul) throw new Error('--soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const res = await os.deleteCalendarEvent(flags.soul);
       console.log(JSON.stringify(res, null, 2));
       safeExit(0);
@@ -775,7 +787,7 @@ Backend & Server (all commands):
       const projSoul = flags.project;
       if (!noteSoul && !bmSoul && !taskSoul && !projSoul) throw new Error('--note, --bookmark, --task, or --project soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const target = noteSoul ? { kind: 'note', soul: noteSoul } : (bmSoul ? { kind: 'bookmark', soul: bmSoul } : (taskSoul ? { kind: 'task', soul: taskSoul } : { kind: 'project', soul: projSoul }));
       const evs = await os.eventsFor(target);
       outputResults(evs, flags);
@@ -786,7 +798,7 @@ Backend & Server (all commands):
     case 'calendar-notes-for': {
       if (!flags.event) throw new Error('--event soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const notes = await os.notesForEvent(flags.event);
       outputResults(notes, flags);
       process.exit(0);
@@ -799,7 +811,7 @@ Backend & Server (all commands):
         throw new Error('--event and one of --note, --bookmark, --task, or --project are required.');
       }
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const fn = cmd === 'event-link' ? 'linkToEvent' : 'unlinkFromEvent';
       const target = flags.note ? { kind: 'note', soul: flags.note } : (flags.bookmark ? { kind: 'bookmark', soul: flags.bookmark } : (flags.task ? { kind: 'task', soul: flags.task } : { kind: 'project', soul: flags.project }));
       console.log(JSON.stringify(await os[fn](flags.event, target), null, 2));
@@ -812,7 +824,7 @@ Backend & Server (all commands):
     case 'contact-add': {
       if (!str(flags.name)) throw new Error('--name is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const res = await os.writeContact({ soul: flags.soul || null, name: flags.name, emails: flags.email || '', phones: flags.phone || '', org: flags.org || '', notes: flags.notes || '', tags: flags.tags || '', pub: flags.pub || '' });
       console.log(JSON.stringify(res, null, 2));
       safeExit(0);
@@ -822,7 +834,7 @@ Backend & Server (all commands):
     case 'contact-get': {
       if (!flags.soul) throw new Error('--soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const c = await os.getContact(flags.soul);
       if (!c) {
         console.error(JSON.stringify({ error: 'Contact not found: ' + flags.soul }));
@@ -835,7 +847,7 @@ Backend & Server (all commands):
 
     case 'contact-read': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       outputResults(await os.readContacts({ query: flags.query, tag: flags.tag }), flags);
       process.exit(0);
       break;
@@ -844,7 +856,7 @@ Backend & Server (all commands):
     case 'contact-delete': {
       if (!flags.soul) throw new Error('--soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       console.log(JSON.stringify(await os.deleteContact(flags.soul), null, 2));
       safeExit(0);
       break;
@@ -853,7 +865,7 @@ Backend & Server (all commands):
     case 'contacts-import': {
       if (!flags.file) throw new Error('--file is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       console.log(JSON.stringify(await os.importContactsVcf(fs.readFileSync(flags.file, 'utf8')), null, 2));
       safeExit(0);
       break;
@@ -861,7 +873,7 @@ Backend & Server (all commands):
 
     case 'contacts-export': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const vcf = await os.exportContactsVcf({ query: flags.query, tag: flags.tag });
       if (flags.file) fs.writeFileSync(flags.file, vcf); else process.stdout.write(vcf);
       process.exit(0);
@@ -884,7 +896,7 @@ Backend & Server (all commands):
         : flags.secret;
       if (!secret || secret === true) throw new Error('--secret, --secret-stdin or --generate is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const res = await os.writeSecret({ soul: flags.soul || null, name: flags.name, kind: flags.kind || 'password', username: flags.username || '', secret, url: flags.url || '', notes: flags.notes || '', tags: flags.tags || '' });
       console.log(JSON.stringify(flags.generate ? { ...res, generated: secret } : res, null, 2));
       safeExit(0);
@@ -894,7 +906,7 @@ Backend & Server (all commands):
     case 'secret-get': {
       if (!flags.soul) throw new Error('--soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const sc = await os.getSecret(flags.soul);
       if (!sc) {
         console.error(JSON.stringify({ error: 'Secret not found: ' + flags.soul }));
@@ -907,7 +919,7 @@ Backend & Server (all commands):
 
     case 'secret-read': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const list = await os.readSecrets({ query: flags.query, kind: flags.kind, tag: flags.tag });
       outputResults(flags.reveal ? list : list.map(({ secret, ...rest }) => ({ ...rest, secret: '••••••' })), flags);
       process.exit(0);
@@ -917,7 +929,7 @@ Backend & Server (all commands):
     case 'secret-delete': {
       if (!flags.soul) throw new Error('--soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       console.log(JSON.stringify(await os.deleteSecret(flags.soul), null, 2));
       safeExit(0);
       break;
@@ -929,7 +941,7 @@ Backend & Server (all commands):
     case 'bookmarks-add': {
       if (!str(flags.url)) throw new Error('--url is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const tags = flags.tags ? String(flags.tags).split(',').map(t => t.trim()).filter(Boolean) : [];
       const res = await os.writeBookmark({
         url: flags.url,
@@ -947,7 +959,7 @@ Backend & Server (all commands):
       if (!soul && flags.url) soul = await bookmarkSoul(flags.url);
       if (!soul) throw new Error('--soul or --url is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const bm = await os.getBookmark(soul);
       if (!bm) {
         console.error(JSON.stringify({ error: 'Bookmark not found: ' + soul }));
@@ -960,7 +972,7 @@ Backend & Server (all commands):
 
     case 'bookmarks-read': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const marks = await os.readBookmarks({ folder: flags.folder, query: flags.query });
       outputResults(marks, flags);
       process.exit(0);
@@ -972,7 +984,7 @@ Backend & Server (all commands):
       if (!soul && flags.url) soul = await bookmarkSoul(flags.url);
       if (!soul) throw new Error('--soul or --url is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const res = await os.deleteBookmark(soul);
       console.log(JSON.stringify(res, null, 2));
       safeExit(0);
@@ -982,7 +994,7 @@ Backend & Server (all commands):
     case 'bookmarks-import': {
       if (!flags.file) throw new Error('--file is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       console.log(JSON.stringify(await os.importBookmarksHtml(fs.readFileSync(flags.file, 'utf8')), null, 2));
       safeExit(0);
       break;
@@ -990,7 +1002,7 @@ Backend & Server (all commands):
 
     case 'bookmarks-export': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const html = await os.exportBookmarksHtml({ folder: flags.folder });
       if (flags.file) fs.writeFileSync(flags.file, html); else process.stdout.write(html);
       process.exit(0);
@@ -1000,7 +1012,7 @@ Backend & Server (all commands):
     case 'bookmarks-update': {
       if (!flags.file) throw new Error('--file is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       console.log(JSON.stringify(await os.updateBookmarks(JSON.parse(fs.readFileSync(flags.file, 'utf8'))), null, 2));
       safeExit(0);
       break;
@@ -1011,7 +1023,7 @@ Backend & Server (all commands):
     case 'feed-add': {
       if (!flags.url) throw new Error('--url is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       let url = flags.url, title = flags.title || '';
       if (!flags['no-check']) { const f = await os.findFeed(url); url = f.url; title = title || f.feed.title; } // a web page address works too
       console.log(JSON.stringify(await os.addFeed(url, { title, folder: flags.folder || '' }), null, 2));
@@ -1021,7 +1033,7 @@ Backend & Server (all commands):
 
     case 'feed-list': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       outputResults(await os.readFeeds(), flags);
       process.exit(0);
       break;
@@ -1030,7 +1042,7 @@ Backend & Server (all commands):
     case 'feed-read': {
       let url = flags.url;
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       if (!url && flags.soul) url = (await os.readFeeds()).find((f) => f.soul === flags.soul)?.url;
       if (!url) throw new Error('--soul (of a followed feed) or --url is required.');
       const feed = await os.fetchFeed(url);
@@ -1043,7 +1055,7 @@ Backend & Server (all commands):
 
     case 'feed-delete': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       let soul = flags.soul;
       if (!soul && flags.url) soul = (await os.readFeeds()).find((f) => f.url === flags.url)?.soul;
       if (!soul) throw new Error('--soul or the --url of a followed feed is required.');
@@ -1055,7 +1067,7 @@ Backend & Server (all commands):
     case 'feed-import': {
       if (!flags.file) throw new Error('--file is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       console.log(JSON.stringify(await os.importFeedsOpml(fs.readFileSync(flags.file, 'utf8')), null, 2));
       safeExit(0);
       break;
@@ -1063,7 +1075,7 @@ Backend & Server (all commands):
 
     case 'feed-export': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const opml = await os.exportFeedsOpml();
       if (flags.file) fs.writeFileSync(flags.file, opml); else process.stdout.write(opml);
       process.exit(0);
@@ -1077,7 +1089,7 @@ Backend & Server (all commands):
       const title = str(flags.title);
       if (!title) throw new Error('--title is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const tags = flags.tags ? String(flags.tags).split(',').map(t => t.trim()).filter(Boolean) : [];
       const res = await os.writeTask({
         title,
@@ -1099,7 +1111,7 @@ Backend & Server (all commands):
     case 'task-get': {
       if (!flags.soul) throw new Error('--soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const tsk = await os.getTask(flags.soul);
       if (!tsk) {
         console.error(JSON.stringify({ error: 'Task not found: ' + flags.soul }));
@@ -1113,7 +1125,7 @@ Backend & Server (all commands):
     case 'task-update': {
       if (!flags.soul) throw new Error('--soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const patch = {};
       if (flags.title !== undefined) patch.title = flags.title;
       if (flags.status !== undefined) patch.status = flags.status;
@@ -1134,7 +1146,7 @@ Backend & Server (all commands):
 
     case 'task-read': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const tasks = await os.readTasks({
         status: flags.status,
         priority: flags.priority,
@@ -1150,7 +1162,7 @@ Backend & Server (all commands):
     case 'task-delete': {
       if (!flags.soul) throw new Error('--soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const res = await os.deleteTask(flags.soul);
       console.log(JSON.stringify(res, null, 2));
       safeExit(0);
@@ -1163,7 +1175,7 @@ Backend & Server (all commands):
         throw new Error('--task and one of --note, --event, --bookmark, --linked-task, or --project are required.');
       }
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const fn = cmd === 'task-link' ? 'linkToTask' : 'unlinkFromTask';
       const target = flags.note
         ? { kind: 'note', soul: flags.note }
@@ -1185,7 +1197,7 @@ Backend & Server (all commands):
         throw new Error('--note, --event, --bookmark, --task, or --project soul is required.');
       }
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const target = flags.note
         ? { kind: 'note', soul: flags.note }
         : (flags.event
@@ -1211,7 +1223,7 @@ Backend & Server (all commands):
         throw new Error('--title and --content (or --body) are required.');
       }
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const res = await os.publishBlogPost({
         title,
         content,
@@ -1257,7 +1269,7 @@ Backend & Server (all commands):
     case 'blog-delete': {
       if (!flags.id) throw new Error('--id is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const res = await os.deleteBlogPost(flags.id);
       console.log(JSON.stringify(res, null, 2));
       safeExit(0);
@@ -1271,7 +1283,7 @@ Backend & Server (all commands):
       const name = str(flags.name) || str(flags.title);
       if (!name) throw new Error('--name is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const tags = flags.tags ? String(flags.tags).split(',').map(t => t.trim()).filter(Boolean) : [];
       const res = await os.writeProject({
         name,
@@ -1290,7 +1302,7 @@ Backend & Server (all commands):
     case 'project-get': {
       if (!flags.soul) throw new Error('--soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const proj = await os.getProject(flags.soul);
       if (!proj) {
         console.error(JSON.stringify({ error: 'Project not found: ' + flags.soul }));
@@ -1313,7 +1325,7 @@ Backend & Server (all commands):
 
     case 'project-read': {
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const projects = await os.readProjects({
         status: flags.status,
         tag: flags.tag,
@@ -1327,7 +1339,7 @@ Backend & Server (all commands):
     case 'project-update': {
       if (!flags.soul) throw new Error('--soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const patch = {};
       if (flags.name !== undefined) patch.name = flags.name;
       if (flags.title !== undefined) patch.name = flags.title;
@@ -1347,7 +1359,7 @@ Backend & Server (all commands):
     case 'project-delete': {
       if (!flags.soul) throw new Error('--soul is required.');
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const res = await os.deleteProject(flags.soul);
       console.log(JSON.stringify(res, null, 2));
       safeExit(0);
@@ -1360,7 +1372,7 @@ Backend & Server (all commands):
         throw new Error('--project and one of --note, --event, --task, or --bookmark are required.');
       }
       const { user, pass } = requireCredentials();
-      await os.login(user, pass);
+      await os.login(user, pass, { otp });
       const fn = cmd === 'project-link' ? 'linkToProject' : 'unlinkFromProject';
       const target = flags.note
         ? { kind: 'note', soul: flags.note }

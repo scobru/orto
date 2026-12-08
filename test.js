@@ -4,7 +4,7 @@ import fs from 'fs';
 import http from 'http';
 import os_ from 'os';
 import path from 'path';
-import { createServer } from './server.js';
+import { createServer, totp } from './server.js';
 import { DatabaseSync } from 'node:sqlite';
 import { Orto, ZenOS, readShare, parseBookmarksHtml, bookmarksToHtml, parseVcf, contactsToVcf, generatePassword, normalizeServer } from './orto.js';
 
@@ -336,6 +336,37 @@ await assert.rejects(rs.changePassword('b1'), /boom/);
 const rs2 = await client('rs-user', 'a1', false); // old password still logs in
 await rs2.changePassword('b1');
 assert.equal((await (await client('rs-user', 'b1', false))._get('vault', rn1.soul)).title, 'Resume');
+
+console.log('13b. Two-factor sign-in');
+const RFC = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'; // RFC 6238 SHA-1 key "12345678901234567890"
+assert.equal(totp(RFC, 1), '287082'); assert.equal(totp(RFC, 37037036), '081804'); assert.equal(totp(RFC, 666666666), '353130');
+const tfa = await client('tfa-user', 'tfa-pass');
+const tfaDev = await client('tfa-user', 'tfa-pass', false);
+assert.deepEqual(await tfa.twoFactor(), { enabled: false, recoveryLeft: 0 });
+await assert.rejects(tfa.twoFactor('enable', '000000'), (e) => e.status === 400); // setup first
+const stolen = new Orto({ server: url }); stolen.token = tfa.token; // a session token without the password
+await assert.rejects(stolen.twoFactor('setup'), (e) => e.status === 401);
+const { secret, uri } = await tfa.twoFactor('setup');
+assert.match(secret, /^[A-Z2-7]{32}$/); assert(uri.startsWith('otpauth://totp/Orto:tfa-user?secret=' + secret));
+assert.deepEqual(await tfa.twoFactor(), { enabled: false, recoveryLeft: 0 }); // not on until a code confirms it
+const stepNow = () => Math.floor(Date.now() / 30e3);
+await assert.rejects(tfa.twoFactor('enable', totp(secret, stepNow() + 5)), (e) => e.status === 400);
+const enableCode = totp(secret, stepNow());
+const { recovery } = await tfa.twoFactor('enable', enableCode);
+assert.equal(recovery.length, 10);
+await assert.rejects(tfaDev._json('GET', '/c/vault'), (e) => e.status === 401); // other sessions signed out
+assert.equal((await tfa.twoFactor()).enabled, true); // this one stays
+await assert.rejects(client('tfa-user', 'tfa-pass', false), (e) => e.otpRequired);
+await assert.rejects(new Orto({ server: url }).login('tfa-user', 'tfa-pass', { otp: totp(secret, stepNow() + 10) }), (e) => e.status === 401 && !e.otpRequired);
+await assert.rejects(new Orto({ server: url }).login('tfa-user', 'tfa-pass', { otp: enableCode }), (e) => e.status === 401); // no replay
+await assert.rejects(new Orto({ server: url }).login('tfa-user', 'wrong', { otp: totp(secret, stepNow() + 1) }), (e) => e.status === 401);
+const tfa2 = new Orto({ server: url }); await tfa2.login('tfa-user', 'tfa-pass', { otp: totp(secret, stepNow() + 1) }); clients.push(tfa2);
+const tfa3 = new Orto({ server: url }); await tfa3.login('tfa-user', 'tfa-pass', { otp: recovery[0].toUpperCase() }); clients.push(tfa3);
+await assert.rejects(new Orto({ server: url }).login('tfa-user', 'tfa-pass', { otp: recovery[0] }), (e) => e.status === 401); // recovery codes work once
+assert.equal((await tfa3.twoFactor()).recoveryLeft, 9);
+await assert.rejects(tfa3.twoFactor('disable', 'nope'), (e) => e.status === 401);
+assert.deepEqual(await tfa3.twoFactor('disable', recovery[1]), { enabled: false });
+(await client('tfa-user', 'tfa-pass', false)); // plain login again
 
 console.log('14. Backup');
 const bdir = path.join(dir, 'backup-out');
@@ -685,6 +716,32 @@ console.log('MCP server (stdio)');
   await run({ ORTO_SPACE: String(mcpSpace) }, async (rpc) => { // ORTO_SPACE points every tool at one space
     const r = await tool(rpc, 'note_list', {}); assert(!r.err && JSON.parse(r.text).length === 1 && JSON.parse(r.text)[0].title === 'From an agent', r.text);
   });
+  { // owner with two-factor sign-in, agent account without it writing into the owner's space (MCP and CLI)
+    const owner = await client('tfa-owner', 'own-pass');
+    const { secret: osec } = await owner.twoFactor('setup');
+    await owner.twoFactor('enable', totp(osec, Math.floor(Date.now() / 30e3)));
+    await client('mcp-agent', 'agent-pass');
+    const sp = await owner.createSpace('Agent inbox');
+    await sp.invite('mcp-agent', 'editor');
+    const agent = new Orto({ server: url }); await agent.login('mcp-agent', 'agent-pass'); clients.push(agent);
+    await agent.acceptInvite(sp.spaceId);
+    await run({ ORTO_USER: 'mcp-agent', ORTO_PASS: 'agent-pass', ORTO_SPACE: String(sp.spaceId) }, async (rpc) => {
+      for (const [name, args] of [['note_write', { title: 'Agent note', body: 'b' }], ['task_write', { title: 'Agent task' }], ['event_write', { title: 'Agent event', start: '2026-12-10T10:00:00Z' }], ['bookmark_add', { url: 'https://example.org', title: 'Agent link' }], ['contact_write', { name: 'Agent contact' }], ['file_write', { name: 'agent.txt', content: 'hi' }]]) {
+        const r = await tool(rpc, name, args); assert(!r.err, name + ': ' + r.text);
+      }
+    });
+    const { execFile } = await import('node:child_process'); // async: the test server runs in this process
+    await new Promise((res, rej) => execFile(process.execPath, ['cli.js', 'vault-write', '--server', url, '--user', 'mcp-agent', '--pass', 'agent-pass', '--space', String(sp.spaceId), '--title', 'CLI note', '--body', 'x'], (e, out, err) => e ? rej(new Error('CLI in a space: ' + err + out)) : res()));
+    const back = new Orto({ server: url }); await back.login('tfa-owner', 'own-pass', { otp: totp(osec, Math.floor(Date.now() / 30e3) + 1) }); clients.push(back);
+    const mine = await back.openSpace(sp.spaceId);
+    assert.deepEqual((await mine.readVaultNotes()).map((n) => n.title).sort(), ['Agent note', 'CLI note']);
+    assert.equal((await mine.readTasks())[0].title, 'Agent task');
+    assert.equal((await mine.readCalendarEvents())[0].title, 'Agent event');
+    assert.equal((await mine.readBookmarks())[0].title, 'Agent link');
+    assert.equal((await mine.readContacts())[0].name, 'Agent contact');
+    assert.equal((await mine.listFiles())[0].name, 'agent.txt');
+    assert.equal((await back.readVaultNotes()).length, 0, 'the agent cannot reach the personal data');
+  }
   await run({ ORTO_PASS: 'wrong' }, async (rpc) => { // a bad login is a tool error, not a crash
     const r = await tool(rpc, 'note_list', {}); assert(r.err && /password/i.test(r.text), r.text);
   });

@@ -365,9 +365,10 @@ export class Orto {
 
   /**
    * Derive keys and sign in. `create: true` registers the account first (if the server allows it).
-   * Throws an Error with `.status` 404 when the user does not exist yet.
+   * Throws an Error with `.status` 404 when the user does not exist yet, and one with `.otpRequired` when the account has
+   * two-factor sign-in and `otp` (a 6-digit code or a recovery code) is missing.
    */
-  async login(username, password, { create = false, delegation = null } = {}) {
+  async login(username, password, { create = false, delegation = null, otp = null } = {}) {
     this._closed = false;
     this._kpc = null;
     this._vaults = null;
@@ -380,7 +381,8 @@ export class Orto {
       await this._vaultStart(delegation ? password : vaultSecret, delegation).catch((e) => console.warn('[Freenet] vault sync off:', e));
       return this.pair;
     }
-    const { token } = await this._json('POST', create ? '/register' : '/login', { name, auth });
+    const { token } = await this._json('POST', create ? '/register' : '/login', { name, auth, ...(otp && { otp: String(otp) }) })
+      .catch((e) => { throw Object.assign(e, { otpRequired: e.status === 401 && e.message === 'Two-factor code required' }); });
     Object.assign(this, { key, token, username: name, pair: { pub: name }, _auth: auth });
     await this._kp().catch(() => {}); // the key pair that lets others invite you to shared spaces (not available on the demo account)
     return this.pair;
@@ -1932,6 +1934,15 @@ export class Orto {
     await this._json('POST', '/password', { auth: this._auth, newAuth: next.auth });
     Object.assign(this, { key: next.key, _auth: next.auth });
     return { status: 'changed' };
+  }
+
+  /**
+   * Two-factor sign-in for this account. 'status' -> { enabled, recoveryLeft }; 'setup' -> { secret, uri } for an authenticator app;
+   * 'enable' with a code from it -> { recovery } (10 one-time codes, shown only now; other sessions are signed out);
+   * 'disable' with a code or a recovery code. Codes protect the sign-in, not the encryption, which still comes from the password.
+   */
+  twoFactor(action = 'status', otp = null) {
+    return action === 'status' ? this._json('GET', '/2fa') : this._json('POST', '/2fa', { auth: this._auth, action, otp });
   }
 
   /**

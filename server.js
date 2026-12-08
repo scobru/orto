@@ -39,6 +39,23 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 
+// TOTP (RFC 6238: HMAC-SHA1, 30 s steps, 6 digits), for two-factor sign-in
+const OTP_REQUIRED = 'Two-factor code required';
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const b32 = (buf) => [...buf].map(b => b.toString(2).padStart(8, '0')).join('').match(/.{1,5}/g).map(x => B32[parseInt(x.padEnd(5, '0'), 2)]).join('');
+const unb32 = (s) => Buffer.from(([...s.toUpperCase().replace(/=+$/, '')].map(c => B32.indexOf(c).toString(2).padStart(5, '0')).join('').match(/.{8}/g) || []).map(x => parseInt(x, 2)));
+export function totp(secret, step) {
+  const msg = Buffer.alloc(8); msg.writeBigUInt64BE(BigInt(step));
+  const h = crypto.createHmac('sha1', unb32(secret)).update(msg).digest();
+  return String((h.readUInt32BE(h[19] & 15) & 0x7fffffff) % 1e6).padStart(6, '0');
+}
+/** The step `code` belongs to (previous, current or next, and later than `last`), or 0. */
+const totpStep = (secret, code, last) => {
+  const now = Math.floor(Date.now() / 30e3);
+  for (const s of [now - 1, now, now + 1]) if (s > last && crypto.timingSafeEqual(Buffer.from(totp(secret, s)), Buffer.from(code))) return s;
+  return 0;
+};
+
 async function readBody(req, limit) {
   const chunks = []; let n = 0;
   for await (const c of req) { n += c.length; if (n > limit) throw new HttpError(413, 'Payload too large'); chunks.push(c); }
@@ -155,6 +172,8 @@ export function createServer(opts = {}) {
   `);
   // A shared space is a pseudo-user (name "~<hex>", which no login can have): its records and files reuse every per-user query. Members hold the space key, wrapped for their own public key.
   for (const col of ['pub', 'priv']) try { db.exec(`ALTER TABLE users ADD COLUMN ${col} TEXT`); } catch (_) { } // pub: ECDH public key, priv: private key sealed with the user's own key
+  // two-factor sign-in: totp = base32 secret (the server must read it to check codes), totp_step = last accepted step (no replay), totp_recovery = JSON of sha256 of unused recovery codes
+  for (const col of ['totp TEXT', 'totp_pending TEXT', 'totp_step INTEGER', 'totp_recovery TEXT']) try { db.exec(`ALTER TABLE users ADD COLUMN ${col}`); } catch (_) { }
   db.prepare('DELETE FROM sessions WHERE expires < ?').run(Date.now());
   // settings saved from the admin panel win over the env defaults
   const cfg = { ...defaults };
@@ -178,6 +197,9 @@ export function createServer(opts = {}) {
     share: db.prepare('SELECT user_id, file_id, data FROM shares WHERE id = ?'),
     delShare: db.prepare('DELETE FROM shares WHERE id = ? AND user_id = ?'),
     setAuth: db.prepare('UPDATE users SET auth_hash = ? WHERE id = ?'),
+    setTotp: db.prepare('UPDATE users SET totp = ?, totp_pending = ?, totp_step = ?, totp_recovery = ? WHERE id = ?'),
+    setTotpStep: db.prepare('UPDATE users SET totp_step = ? WHERE id = ?'),
+    setRecovery: db.prepare('UPDATE users SET totp_recovery = ? WHERE id = ?'),
     dropSessions: db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?'),
     used: db.prepare('SELECT COALESCE(SUM(size), 0) AS n FROM files WHERE user_id = ?'),
     setKeys: db.prepare('UPDATE users SET pub = ?, priv = ? WHERE id = ?'),
@@ -256,6 +278,21 @@ export function createServer(opts = {}) {
     if (!s || s.expires < Date.now()) throw new HttpError(401, 'Unauthorized');
     return s;
   }
+  // A 6-digit code (this, previous or next 30 s step, never one already used) or one unused recovery code, which is then spent.
+  const useOtp = (user, otp) => {
+    const code = String(otp || '').replace(/\s/g, '').toLowerCase();
+    if (/^\d{6}$/.test(code)) {
+      const step = totpStep(user.totp, code, user.totp_step || 0);
+      if (step) q.setTotpStep.run(step, user.id);
+      return !!step;
+    }
+    const left = JSON.parse(user.totp_recovery || '[]'), i = left.indexOf(sha(code));
+    if (!code || i < 0) return false;
+    left.splice(i, 1);
+    q.setRecovery.run(JSON.stringify(left), user.id);
+    return true;
+  };
+  const passOk = (user, auth) => typeof auth === 'string' && crypto.timingSafeEqual(Buffer.from(sha(sha(auth))), Buffer.from(sha(user.auth_hash)));
   const newSession = (uid) => {
     const token = crypto.randomBytes(32).toString('hex');
     q.addSession.run(sha(token), uid, Date.now() + 30 * 864e5);
@@ -385,7 +422,7 @@ export function createServer(opts = {}) {
     if (a === 'config') return json(200, { registration: cfg.registration, maxUpload: cfg.maxUpload, ...(demoOn && { demo: { user: DEMO.user, pass: DEMO.pass, hours: demoHours } }) });
 
     if ((a === 'register' || a === 'login') && req.method === 'POST') {
-      const { name: raw, auth } = await readJson(req, 1e4);
+      const { name: raw, auth, otp } = await readJson(req, 1e4);
       const name = String(raw || '').trim().toLowerCase();
       if (!NAME.test(name)) throw new HttpError(400, 'Username: 2-32 chars, a-z 0-9 _ . -');
       if (typeof auth !== 'string' || auth.length < 32 || auth.length > 128) throw new HttpError(400, 'Bad auth key');
@@ -400,6 +437,8 @@ export function createServer(opts = {}) {
       if (!user) { failed(key); throw new HttpError(404, 'Unknown user'); }
       const ok = crypto.timingSafeEqual(Buffer.from(sha(hash)), Buffer.from(sha(user.auth_hash)));
       if (!ok) { failed(key); throw new HttpError(401, 'Wrong username or password'); }
+      if (user.totp && !otp) throw new HttpError(401, OTP_REQUIRED);
+      if (user.totp && !useOtp(user, otp)) { failed(key); throw new HttpError(401, 'Wrong two-factor code'); }
       fails.delete(key);
       return json(200, { token: newSession(user.id), name });
     }
@@ -430,7 +469,7 @@ export function createServer(opts = {}) {
     const actorId = u.user_id;
 
     if (demoOn && u.name === DEMO.user) { // the demo account is public: no sharing, no public posts, no password change, bounded size
-      const off = (a === 'password') || (a === 'feed') || (a === 'sp') || (a === 'keys' && req.method !== 'GET') || (a === 's' && req.method !== 'GET') || (a === 'c' && b === 'posts' && req.method !== 'GET');
+      const off = (a === 'password') || (a === '2fa') || (a === 'feed') || (a === 'sp') || (a === 'keys' && req.method !== 'GET') || (a === 's' && req.method !== 'GET') || (a === 'c' && b === 'posts' && req.method !== 'GET');
       const full = (a === 'c' && req.method === 'PUT' && !q.get.get(u.user_id, b || '', c || '') && q.recordCount.get(u.user_id).n >= DEMO.maxRecords)
         || (a === 'files' && ((req.method === 'POST' && !b) || b === 'begin') && (q.fileCount.get(u.user_id).n + pendingPartStats(u.user_id).count) >= DEMO.maxFiles);
       if (off || full) throw new HttpError(403, 'Not available in the demo');
@@ -604,6 +643,39 @@ export function createServer(opts = {}) {
       q.setAuth.run(sha(newAuth), user.id);
       q.dropSessions.run(user.id, sha((req.headers.authorization || '').replace(/^Bearer /, '')));
       return json(200, { ok: true });
+    }
+
+    if (a === '2fa') { // two-factor sign-in. POST needs the password again: a stolen session alone cannot turn it on or off
+      const user = q.userByName.get(u.name);
+      if (req.method === 'GET') return json(200, { enabled: !!user.totp, recoveryLeft: JSON.parse(user.totp_recovery || '[]').length });
+      if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      const { auth, action, otp } = await readJson(req, 1e4);
+      const key = req.socket.remoteAddress + '|' + u.name;
+      if (throttled(key)) throw new HttpError(429, 'Too many attempts, try again later');
+      if (!passOk(user, auth)) { failed(key); throw new HttpError(401, 'Wrong password'); }
+      if (action === 'setup') { // new secret, kept aside until a code from it confirms the authenticator has it
+        if (user.totp) throw new HttpError(409, 'Two-factor sign-in is already on');
+        const secret = b32(crypto.randomBytes(20));
+        q.setTotp.run(null, secret, 0, null, user.id);
+        return json(200, { secret, uri: `otpauth://totp/Orto:${encodeURIComponent(user.name)}?secret=${secret}&issuer=Orto` });
+      }
+      if (action === 'enable') {
+        const step = user.totp_pending && /^\d{6}$/.test(String(otp || '').trim()) && totpStep(user.totp_pending, String(otp).trim(), 0);
+        if (!step) { failed(key); throw new HttpError(400, user.totp_pending ? 'Wrong two-factor code' : 'Run setup first'); }
+        const recovery = Array.from({ length: 10 }, () => crypto.randomBytes(5).toString('hex'));
+        q.setTotp.run(user.totp_pending, null, step, JSON.stringify(recovery.map(sha)), user.id);
+        q.dropSessions.run(user.id, sha((req.headers.authorization || '').replace(/^Bearer /, '')));
+        fails.delete(key);
+        return json(200, { enabled: true, recovery });
+      }
+      if (action === 'disable') {
+        if (!user.totp) return json(200, { enabled: false });
+        if (!useOtp(user, otp)) { failed(key); throw new HttpError(401, 'Wrong two-factor code'); }
+        q.setTotp.run(null, null, null, null, user.id);
+        fails.delete(key);
+        return json(200, { enabled: false });
+      }
+      throw new HttpError(400, 'action: setup | enable | disable');
     }
 
     if (a === 's') {

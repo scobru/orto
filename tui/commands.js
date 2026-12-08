@@ -91,7 +91,7 @@ async function connectClient({
       throw new Error('User and password required: provide --user/--pass or set ORTO_USER and ORTO_PASS.');
     }
     base = new Orto({ server });
-    await base.login(user, pass);
+    await base.login(user, pass, { otp: process.env.ORTO_OTP });
   }
   const client = space ? await base.openSpace(space) : base;
   return { client, base, freenetRuntime, fnIdentity };
