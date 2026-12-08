@@ -978,6 +978,15 @@ console.log('Projects (SDK, CLI, Trash & Linking)');
   assert.ok(t1.soul && e1.soul);
 }
 
+// A syntax error in the page's inline script blanks the whole web app.
+const { execFileSync } = await import('node:child_process');
+for (const [, attrs = '', code] of fs.readFileSync(new URL('./web/index.html', import.meta.url), 'utf8').matchAll(/<script(\s[^>]*)?>([\s\S]*?)<\/script>/g)) {
+  if (/src=|json|importmap/.test(attrs)) continue;
+  const f = path.join(dir, 'inline.mjs');
+  fs.writeFileSync(f, code);
+  execFileSync(process.execPath, ['--check', f], { stdio: 'pipe' });
+}
+
 console.log('ok - all tests passed');
 clients.forEach(c => c.close());
 server.close();
