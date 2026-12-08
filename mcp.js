@@ -16,7 +16,7 @@ const orto = () => session ||= (async () => {
   const [user, pass] = [env('USER'), env('PASS')];
   if (!user || !pass) throw new Error('Set ORTO_USER and ORTO_PASS (and ORTO_SERVER) in the environment of this MCP server.');
   const os = new Orto({ server: env('SERVER') || DEFAULT_SERVER });
-  await os.login(user, pass);
+  await os.login(user, pass, { otp: env('OTP') }); // a 2FA account needs ORTO_OTP: better give agents their own account
   return env('SPACE') ? os.openSpace(env('SPACE')) : os;
 })().catch((e) => { session = null; throw e; });
 

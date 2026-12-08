@@ -854,7 +854,7 @@ export async function startTui(options = {}) {
         return;
       }
       const client = new Orto({ server: targetServer });
-      await client.login(options.user, options.pass);
+      await client.login(options.user, options.pass, { otp: process.env.ORTO_OTP });
       await onAuthenticated({ client, mode: 'server', server: targetServer, username: client.username });
       return;
     } catch (e) {

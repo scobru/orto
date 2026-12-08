@@ -120,6 +120,7 @@ Usage:
 
   # Account, backup, sharing
   node cli.js password-change [--user <user> --pass <pass>] --new <new password>   # re-encrypts everything; export first
+  node cli.js 2fa [--user <user> --pass <pass>] [--otp <code>] --action <status|setup|enable|disable> [--code <code>]   # two-factor sign-in: setup, then enable --code from your authenticator
   node cli.js export [--user <user> --pass <pass>] --out <backup.json> [--no-files]   # plaintext of everything: store safely
   node cli.js import [--user <user> --pass <pass>] --file <backup.json>
   node cli.js share-note   [--user <user> --pass <pass>] --soul <soul>    # prints a public link; key is in the #fragment
@@ -149,7 +150,7 @@ Pagination & formatting options (read commands):
 
 Credentials & Backend:
   Flags:     --user <user> --pass <pass> (or -u <user>), --freenet / --mode freenet, --key <64hex|file>, --viso-seed <64hex|file>, --persona-index <n>, --delegation <json|file>, --freenet-node <ws-url>, --freenet-store <path>, --offline
-  Env vars:  ORTO_USER and ORTO_PASS (or ORTO_USERNAME / ORTO_PASSWORD), ORTO_MODE, ORTO_FREENET_KEY, ORTO_VISO_SEED, ORTO_VISO_INDEX, ORTO_FREENET_DELEGATION, ORTO_FREENET_NODE, ORTO_FREENET_STORE
+  Env vars:  ORTO_USER and ORTO_PASS (or ORTO_USERNAME / ORTO_PASSWORD), ORTO_OTP (or --otp) for an account with two-factor sign-in, ORTO_MODE, ORTO_FREENET_KEY, ORTO_VISO_SEED, ORTO_VISO_INDEX, ORTO_FREENET_DELEGATION, ORTO_FREENET_NODE, ORTO_FREENET_STORE
   Files:     .env in skill directory or current working directory (or --env <path>)
 ```
 

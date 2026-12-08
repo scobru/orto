@@ -6157,8 +6157,14 @@
         try {
           pair = await root.login(userInput, passInput);
         } catch (e) {
+          if (e.otpRequired) {
+            const otp = prompt('Two-factor code from your authenticator app (or a recovery code):');
+            if (!otp || !otp.trim()) throw e;
+            pair = await root.login(userInput, passInput, { otp: otp.trim() });
+          } else {
           if (e.status !== 404 || !confirm('No account "' + userInput + '" on this server. Create it?\n\nThere is no password recovery: if you forget it, your data cannot be read.')) throw e;
           pair = await root.login(userInput, passInput, { create: true });
+          }
         }
         os = root.personal();
         isAuthenticated = true;
@@ -10411,6 +10417,7 @@ print("Welcome to Orto!")
         <p class="hint" style="font-size:11.5px;color:var(--text-muted);margin-top:4px;">
           <i class="ti ti-info-circle"></i> Once enabled, you will find <b>Suggest tags</b> and <b>Suggest emoji</b> in the note options menu (···).</p>
         ${isFreenet ? '' : '<h4>Shared links</h4><div id="st-shares"><p class="hint">Loading…</p></div>'}
+        ${isFreenet || isDemo ? '' : '<h4>Two-factor sign-in</h4><div id="st-2fa"><p class="hint">Loading…</p></div>'}
         ${isFreenet || isDemo ? '' : `<h4>Password</h4>
         <p class="hint">Changes the encryption key: everything is re-encrypted and your other sessions are signed out. Export first; it can take a while with many files.</p>
         <input type="password" id="st-pw1" placeholder="New password" autocomplete="new-password"><input type="password" id="st-pw2" placeholder="Repeat new password" autocomplete="new-password">`}
@@ -10502,6 +10509,43 @@ print("Welcome to Orto!")
         }
         catch (e) { showToast(e.message + ' (nothing is lost: you can retry with the same new password)'); $('st-pw').disabled = false; }
       };
+      const tf = $('st-2fa');
+      if (tf) {
+        const row = (html) => `<div class="cal-actions" style="justify-content:flex-start">${html}</div>`;
+        const draw2fa = async () => {
+          let st; try { st = await root.twoFactor(); } catch (e) { tf.innerHTML = '<p class="hint">' + escapeHtml(e.message) + '</p>'; return; }
+          if (st.enabled) {
+            tf.innerHTML = `<p class="hint">On: signing in also asks for a code from your authenticator app. ${st.recoveryLeft} recovery code${st.recoveryLeft === 1 ? '' : 's'} left.</p>
+              <input id="st-2fa-code" placeholder="Code or recovery code" autocomplete="one-time-code">${row('<button class="cal-btn" id="st-2fa-off">Turn off</button>')}`;
+            tf.querySelector('#st-2fa-off').onclick = async () => {
+              try { await root.twoFactor('disable', tf.querySelector('#st-2fa-code').value.trim()); showToast('Two-factor sign-in is off'); draw2fa(); } catch (e) { showToast(e.message); }
+            };
+            return;
+          }
+          tf.innerHTML = `<p class="hint">Off. When on, signing in also needs a 6-digit code from an authenticator app (Aegis, 2FAS, Google Authenticator…). It protects the sign-in to this server; your data is encrypted with your password either way.</p>${row('<button class="cal-btn" id="st-2fa-setup">Set up</button>')}`;
+          tf.querySelector('#st-2fa-setup').onclick = async () => {
+            let su; try { su = await root.twoFactor('setup'); } catch (e) { return showToast(e.message); }
+            tf.innerHTML = `<p class="hint">In your authenticator app add an account with this key (time-based), or paste the link if the app takes one. Then type the code it shows.</p>
+              <p><code style="user-select:all;word-break:break-all">${escapeHtml(su.secret.match(/.{1,4}/g).join(' '))}</code></p>
+              ${row('<button class="cal-btn" id="st-2fa-uri"><i class="ti ti-copy"></i> Copy otpauth:// link</button>')}
+              <input id="st-2fa-code" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code">${row('<button class="cal-btn primary" id="st-2fa-on">Turn on</button><button class="cal-btn" id="st-2fa-cancel">Cancel</button>')}`;
+            tf.querySelector('#st-2fa-uri').onclick = async () => { try { await navigator.clipboard.writeText(su.uri); showToast('Copied'); } catch (_) { showToast('Copy not allowed here: type the key'); } };
+            tf.querySelector('#st-2fa-cancel').onclick = draw2fa;
+            tf.querySelector('#st-2fa-on').onclick = async () => {
+              let r; try { r = await root.twoFactor('enable', tf.querySelector('#st-2fa-code').value.trim()); } catch (e) { return showToast(e.message); }
+              const codes = r.recovery.join('
+');
+              tf.innerHTML = `<p class="hint"><b>On.</b> Other sessions were signed out. Save these recovery codes somewhere else (each works once, if you lose the authenticator). They are not shown again.</p>
+                <pre style="user-select:all">${escapeHtml(codes)}</pre>${row('<button class="cal-btn" id="st-2fa-dl"><i class="ti ti-download"></i> Download</button><button class="cal-btn" id="st-2fa-done">Done</button>')}`;
+              tf.querySelector('#st-2fa-dl').onclick = () => download(new Blob([`Orto recovery codes for ${pair.pub} (each works once)
+${codes}
+`], { type: 'text/plain' }), `orto-${pair.pub}-recovery-codes.txt`);
+              tf.querySelector('#st-2fa-done').onclick = draw2fa;
+            };
+          };
+        };
+        draw2fa();
+      }
       if ($('st-ai') && $('st-ai-status')) aiSettings($('st-ai'), $('st-ai-status'), $('st-ai-download'));
       const box = $('st-shares');
       if (box) {

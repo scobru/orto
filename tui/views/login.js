@@ -237,8 +237,10 @@ export class LoginView {
     try {
       const srv = normalizeServer(this.server);
       const client = new Orto({ server: srv });
-      await client.login(this.user.trim(), this.pass, { create: this.mode === 'register' });
+      // after "code required" the password field takes the two-factor code, the password is kept in otpFor
+      await client.login(this.user.trim(), this.otpFor ?? this.pass, { create: this.mode === 'register', otp: this.otpFor ? this.pass : null });
       this.pass = '';
+      this.otpFor = null;
       this.busy = false;
       this.info = '';
       await this.onSuccess({
@@ -250,6 +252,13 @@ export class LoginView {
     } catch (e) {
       this.busy = false;
       this.info = '';
+      if (e.otpRequired) {
+        this.otpFor = this.pass;
+        this.pass = '';
+        this.error = 'Two-factor code: type it (or a recovery code) in the Password field and press Enter.';
+        return;
+      }
+      if (this.otpFor) { this.pass = ''; this.otpFor = null; this.error = (e.message || 'Login failed') + ': type the password again.'; return; }
       if (e.status === 404) {
         this.error = 'Unknown user. Switch Mode to Register to create it.';
       } else if (e.status === 401) {
