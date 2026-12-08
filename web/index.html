@@ -10533,8 +10533,7 @@ print("Welcome to Orto!")
             tf.querySelector('#st-2fa-cancel').onclick = draw2fa;
             tf.querySelector('#st-2fa-on').onclick = async () => {
               let r; try { r = await root.twoFactor('enable', tf.querySelector('#st-2fa-code').value.trim()); } catch (e) { return showToast(e.message); }
-              const codes = r.recovery.join('
-');
+              const codes = r.recovery.join('\n');
               tf.innerHTML = `<p class="hint"><b>On.</b> Other sessions were signed out. Save these recovery codes somewhere else (each works once, if you lose the authenticator). They are not shown again.</p>
                 <pre style="user-select:all">${escapeHtml(codes)}</pre>${row('<button class="cal-btn" id="st-2fa-dl"><i class="ti ti-download"></i> Download</button><button class="cal-btn" id="st-2fa-done">Done</button>')}`;
               tf.querySelector('#st-2fa-dl').onclick = () => download(new Blob([`Orto recovery codes for ${pair.pub} (each works once)
