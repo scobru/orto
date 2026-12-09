@@ -9563,7 +9563,7 @@ print("Welcome to Orto!")
       copy: async (soul) => { try { await navigator.clipboard.writeText(secrets[soul].secret); showToast('Copied. Clear your clipboard when done'); } catch (_) { showToast('Copy not allowed here: use Show'); } },
       del: secDelete
     });
-    Object.assign(window, { openContacts, ctSearch, ctEdit, ctImport, ctExport, ctDelete, ctRestore, ctDeleteForever, openSecrets, secSearch, secKind, secEdit, secDelete, secRestore, secDeleteForever });
+    Object.assign(window, { openContacts, ctSearch, ctEdit, ctImport, ctExport, ctDelete, ctRestore, ctDeleteForever, openSecrets, secSearch, secKind, secEdit, secImport, secDelete, secRestore, secDeleteForever });
 
 
     // Feeds — RSS/Atom you follow. The list (feeds collection) is encrypted like everything else; articles are fetched live through the
