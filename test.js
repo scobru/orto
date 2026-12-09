@@ -6,7 +6,7 @@ import os_ from 'os';
 import path from 'path';
 import { createServer, totp } from './server.js';
 import { DatabaseSync } from 'node:sqlite';
-import { Orto, ZenOS, readShare, parseBookmarksHtml, bookmarksToHtml, parseVcf, contactsToVcf, generatePassword, normalizeServer } from './orto.js';
+import { Orto, ZenOS, readShare, parseBookmarksHtml, bookmarksToHtml, parseSecretsCsv, parseVcf, contactsToVcf, generatePassword, normalizeServer } from './orto.js';
 
 const dir = fs.mkdtempSync(path.join(os_.tmpdir(), 'orto-test-'));
 const server = createServer({ dataDir: dir, webDir: dir });
@@ -745,6 +745,23 @@ console.log('MCP server (stdio)');
   await run({ ORTO_PASS: 'wrong' }, async (rpc) => { // a bad login is a tool error, not a crash
     const r = await tool(rpc, 'note_list', {}); assert(r.err && /password/i.test(r.text), r.text);
   });
+}
+
+console.log('Password CSV import');
+{
+  const proton = '\uFEFFtype,name,url,email,username,password,note,totp,createTime,modifyTime,vault\r\n'
+    + 'login,"Site, Inc",https://a.example,me@a.example,ada,"p""w,1","line1\nline2",otpauth://totp/x?secret=ABC,1,1,Work\r\n'
+    + 'note,Wifi,,,,,the code,,1,1,Home\r\nalias,Empty,,,,,,,1,1,Home\r\n';
+  const p = parseSecretsCsv(proton);
+  assert.deepEqual(p.map(s => [s.name, s.kind, s.secret]), [['Site, Inc', 'password', 'p"w,1'], ['Site, Inc (TOTP)', 'api', 'otpauth://totp/x?secret=ABC'], ['Wifi', 'note', 'the code']]);
+  assert.equal(p[0].notes, 'line1\nline2\nEmail: me@a.example');
+  assert.deepEqual(p[0].tags, ['Work']);
+  assert.equal(parseSecretsCsv('folder,type,name,login_uri,login_username,login_password\nDev,login,GH,https://gh.example,ada,s3')[0].secret, 's3');
+  assert.equal(parseSecretsCsv('"url","username","password"\n"https://www.ff.example/login","u","s"')[0].name, 'ff.example');
+  assert.throws(() => parseSecretsCsv('a,b\n1,2'));
+  const iu = await client('importer', 'pw');
+  assert.deepEqual(await iu.importSecretsCsv(proton), { imported: 3, skipped: 0, failed: 0 });
+  assert.deepEqual(await iu.importSecretsCsv(proton), { imported: 0, skipped: 3, failed: 0 });
 }
 
 console.log('Docs in step with the CLI');
