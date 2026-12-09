@@ -116,6 +116,46 @@ export function contactsToVcf(list) {
     ...((c.tags || []).length ? ['CATEGORIES:' + c.tags.map(esc).join(',')] : []), 'END:VCARD'].join('\r\n')).join('\r\n') + '\r\n';
 }
 
+/** RFC 4180 CSV: quoted fields may hold commas, quotes ("") and line breaks. */
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  for (const [, quoted, plain, sep] of text.replace(/^\uFEFF/, '').matchAll(/(?:"((?:[^"]|"")*)"|([^",\r\n]*))(,|\r?\n|$)/gy)) {
+    row.push(quoted !== undefined ? quoted.replace(/""/g, '"') : plain);
+    if (sep !== ',') { if (row.some(Boolean)) rows.push(row); row = []; }
+  }
+  return rows;
+}
+
+/**
+ * Parse a password manager CSV export (1Password, Proton Pass, Bitwarden, LastPass, Chrome / Brave, Firefox).
+ * Returns writeSecret() inputs. TOTP seeds and custom fields become their own records, so they stay hidden
+ * like any secret (notes are shown in lists). Rows with neither a password nor a note are left out.
+ */
+export function parseSecretsCsv(text) {
+  const [head = [], ...rows] = parseCsv(text);
+  const keys = head.map(h => h.trim().toLowerCase());
+  if (!keys.some(k => k === 'password' || k === 'login_password')) throw new Error('Not a password CSV: no "password" column.');
+  const out = [];
+  for (const row of rows) {
+    const r = Object.fromEntries(keys.map((k, i) => [k, row[i] || '']));
+    const pick = (...names) => names.map(n => r[n]).find(Boolean) || '';
+    const url = pick('url', 'login_uri').replace(/^http:\/\/sn$/, ''); // LastPass marks secure notes with http://sn
+    const notes = pick('notes', 'note', 'extra');
+    const password = pick('password', 'login_password');
+    const user = pick('username', 'login_username'), email = pick('email');
+    const name = pick('name', 'title') || url.replace(/^\w+:\/\/(www\.)?/, '').split('/')[0] || user || email || 'Imported';
+    const base = { name, username: user || email, url, tags: pick('tags', 'vault', 'folder', 'grouping').split(/[,;]/).map(t => t.trim()).filter(Boolean) };
+    const extraNotes = user && email && user !== email ? [notes, 'Email: ' + email].filter(Boolean).join('\n') : notes;
+    if (password) out.push({ ...base, kind: 'password', secret: password, notes: extraNotes });
+    else if (notes) out.push({ ...base, kind: 'note', secret: notes });
+    const totp = pick('totp', 'otpauth', 'login_totp');
+    if (totp) out.push({ ...base, name: name + ' (TOTP)', kind: 'api', secret: totp });
+    if (r.fields) out.push({ ...base, name: name + ' (fields)', kind: 'note', secret: r.fields });
+  }
+  return out;
+}
+
 /** Random password from the platform CSPRNG. `symbols:false` for sites that reject them. */
 export function generatePassword(length = 20, { symbols = true } = {}) {
   const set = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789' + (symbols ? '!@#$%^&*-_=+?' : '');
@@ -2114,6 +2154,18 @@ export class Orto {
     return (await this._readAll('secrets'))
       .filter(x => (includeTrash || !x.trash) && (!kind || x.kind === kind) && (!tag || (x.tags || []).includes(tag.replace(/^#/, ''))) && matches(w, x.name, x.username, x.url, x.notes, x.tags || []))
       .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** Import a password manager CSV. Entries already here (same name, username, url and value) are skipped, trashed ones too. */
+  async importSecretsCsv(text) {
+    const key = s => JSON.stringify([s.name.trim(), s.username, s.url, s.secret]);
+    const seen = new Set((await this.readSecrets({ includeTrash: true })).map(key));
+    const items = parseSecretsCsv(text);
+    const fresh = items.filter(s => !seen.has(key(s)) && seen.add(key(s)));
+    const results = [];
+    for (let i = 0; i < fresh.length; i += 100) results.push(...await Promise.allSettled(fresh.slice(i, i + 100).map(s => this.writeSecret(s))));
+    const failed = results.filter(r => r.status === 'rejected').length;
+    return { imported: fresh.length - failed, skipped: items.length - fresh.length, failed };
   }
 
   deleteSecret(soul) { return this._del('secrets', soul); }

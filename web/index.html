@@ -4708,6 +4708,8 @@
           <select id="sec-kind" onchange="secKind(this.value)">
             <option value="">All</option><option value="password">Passwords</option><option value="api">API keys</option><option value="note">Notes</option>
           </select>
+<button class="cal-btn" onclick="document.getElementById('sec-file').click()" title="CSV export from 1Password, Proton Pass, Bitwarden, LastPass, Chrome or Firefox"><i class="ti ti-upload"></i> Import</button>
+          <input type="file" id="sec-file" accept=".csv,text/csv" class="hidden" onchange="secImport(this)">
 <button class="cal-btn" onclick="loadDemo('secrets')" title="Add a few example entries (safe to click twice)"><i class="ti ti-sparkles"></i> Examples</button>
           <button class="cal-btn primary" onclick="secEdit()"><i class="ti ti-plus"></i> Add</button>
         </div>
@@ -9358,6 +9360,15 @@ print("Welcome to Orto!")
       try {
         const r = await os.importContactsVcf(await file.text());
         showToast('Imported ' + r.imported + ' contacts' + (r.failed ? ' (' + r.failed + ' failed)' : ''));
+      } catch (e) { showToast(e.message); }
+    }
+    async function secImport(input) {
+      const file = input.files[0]; input.value = '';
+      if (!file) return;
+      showToast('Encrypting passwords…');
+      try {
+        const r = await os.importSecretsCsv(await file.text());
+        showToast('Imported ' + r.imported + (r.skipped ? ', ' + r.skipped + ' already here' : '') + (r.failed ? ', ' + r.failed + ' failed' : '') + '. Now delete the CSV: it is not encrypted.');
       } catch (e) { showToast(e.message); }
     }
     function ctExport() {
