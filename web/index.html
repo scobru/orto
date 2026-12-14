@@ -6187,8 +6187,6 @@
       }
     }
 
-    const safeStore = window.safeStore;
-
     // Page storage can be lost (new tab, cleared data, sandboxed frame), so the node's identity delegate also keeps the
     // Orto key and the Viso sign-in. Optional: without a delegate everything falls back to page storage as before.
     const NODE_SECRET = 'orto-secret', NODE_VISO = 'orto-viso-session', NODE_VISO_EPRIV = 'orto-viso-epriv', NODE_VISO_NONCE = 'orto-viso-nonce'; // the delegate only accepts letters, digits, ':' and '-'
