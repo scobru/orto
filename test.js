@@ -17,6 +17,8 @@ const client = async (user, pass, create = true) => { const c = new Orto({ serve
 const raw = (c, coll, soul) => c._json('GET', `/c/${coll}/${soul}`); // what the server stores
 
 assert.equal(normalizeServer('http://h:1/'), 'http://h:1');
+// safeStore is declared once, by the classic script: a second `const` in the app module put the saved server in its dead zone
+assert.equal(fs.readFileSync('web/index.html', 'utf8').match(/\b(const|let|var) safeStore\b/g).length, 1);
 
 console.log('1. Accounts');
 const os = await client('Test-User', 'test-pass');
