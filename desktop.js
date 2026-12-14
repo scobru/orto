@@ -1,6 +1,7 @@
-// Desktop launcher: starts a local Orto server (data in the OS user folder) and opens the browser.
+// Desktop launcher: starts a local Orto server (data in the OS user folder) and opens it in its own window.
 // Used by the executables from .github/workflows/desktop.yml (sea.cjs); also: node desktop.js
 // Server commands work here too, on the same data: Orto freenet-identity --new | freenet-sync | backup <folder>
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -18,8 +19,19 @@ if (/^(freenet-|remote-|backup$)/.test(process.argv[2] || '')) { // hand the com
   const { createServer } = await import('./server.js');
   const { loadIdentity } = await import('./freenet-sync.js');
   const port = Number(process.env.PORT || 8787), url = `http://127.0.0.1:${port}`;
-  const open = () => spawn(p === 'win32' ? 'cmd' : p === 'darwin' ? 'open' : 'xdg-open',
-    p === 'win32' ? ['/c', 'start', '', url] : [url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
+  // A Chromium browser in --app mode is a window without tabs or address bar; with none installed, the default browser.
+  const env = process.env;
+  const chromium = (p === 'win32'
+    ? ['Microsoft/Edge/Application/msedge.exe', 'Google/Chrome/Application/chrome.exe', 'BraveSoftware/Brave-Browser/Application/brave.exe']
+      .flatMap((exe) => [env['ProgramFiles(x86)'], env.ProgramFiles, env.LOCALAPPDATA].filter(Boolean).map((d) => path.join(d, exe)))
+    : p === 'darwin'
+      ? ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium'].map((n) => `/Applications/${n}.app/Contents/MacOS/${n}`)
+      : ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge', 'brave-browser']
+        .flatMap((n) => (env.PATH || '').split(':').map((d) => path.join(d, n)))
+  ).find((f) => fs.existsSync(f));
+  const open = () => spawn(...(chromium ? [chromium, ['--app=' + url]]
+    : p === 'win32' ? ['cmd', ['/c', 'start', '', url]] : [p === 'darwin' ? 'open' : 'xdg-open', [url]]),
+    { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
 
   // Two optional syncs, each on once set up:
   // - with another Orto server, e.g. your VPS (Orto remote-login https://your-server --user <name>), over HTTPS;
