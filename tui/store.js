@@ -22,6 +22,14 @@ const TRASH_METHODS = {
 
 const DAY_MS = 86400000;
 
+// A blog post's hashtags: its Tags field plus every #tag in the text outside code, lowercase, no duplicates (same rule as web/blog.html).
+export function postTags(p) {
+  const field = (Array.isArray(p?.tags) ? p.tags : String(p?.tags || '').split(',')).map((t) => String(t).trim().replace(/^#+/, ''));
+  const text = String(p?.content || '').replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '').replace(/https?:\/\/\S+/g, '');
+  const inText = [...text.matchAll(/(?:^|[\s(])#(\p{L}[\p{L}\p{N}_/-]*)/gu)].map((m) => m[1].replace(/\/+$/, ''));
+  return [...new Set([...field, ...inText].map((t) => t.toLowerCase()).filter(Boolean))];
+}
+
 export class OrtoStore {
   constructor({ client }) {
     this.baseClient = client._base || client;
@@ -1344,7 +1352,7 @@ export class OrtoStore {
       .filter((p) => {
         if (!p || !p.id) return false;
         if (q) {
-          const hay = `${p.title || ''} ${p.content || ''} ${(p.tags || []).join(' ')}`.toLowerCase();
+          const hay = `${p.title || ''} ${p.content || ''} ${postTags(p).map((t) => '#' + t).join(' ')}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;

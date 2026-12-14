@@ -2173,6 +2173,65 @@
       font-size: 12px;
     }
 
+    .blog-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    #blog-tag-bar {
+      padding: 0 12px 8px;
+    }
+
+    #blog-tag-bar:empty {
+      display: none;
+    }
+
+    button.bear-tag-pill {
+      border: 0;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    button.bear-tag-pill.active {
+      background: var(--bear-red);
+      color: #fff;
+    }
+
+    .cal-modal.blog-editor {
+      max-width: 960px;
+      height: min(92vh, 960px);
+    }
+
+    .blog-editor .blog-e-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .blog-editor textarea,
+    .blog-editor .blog-e-preview {
+      flex: 1;
+      min-height: 40vh;
+      line-height: 1.6;
+    }
+
+    .blog-editor textarea {
+      font-family: var(--font-mono);
+      resize: vertical;
+    }
+
+    .blog-editor .blog-e-preview {
+      overflow: auto;
+      border: 1px solid var(--border-color);
+      border-radius: 7px;
+      padding: 12px 18px;
+      font-size: 15px;
+      color: var(--text-primary);
+    }
+
     .blog-reader {
       flex: 1;
       overflow-y: auto;
@@ -4617,6 +4676,7 @@
           <button class="cal-btn primary" onclick="blogEdit()"><i class="ti ti-plus"></i> New post</button>
           <button class="cal-btn" onclick="blogRename()" title="Name shown on your public blog"><i class="ti ti-pencil"></i> Blog name</button>
         </div>
+        <div id="blog-tag-bar" class="blog-tags"></div>
         <div id="blog-items"></div>
       </div>
       <div class="blog-reader" id="blog-reader"></div>
@@ -5760,7 +5820,7 @@
       ov.style.cssText = 'position:fixed;inset:0;z-index:99999;overflow:auto;background:var(--bg-editor,#fff);color:var(--text-primary,#1c1f24);padding:32px 20px 80px;font:17px/1.65 var(--font-sans,system-ui,sans-serif)';
       const author = p.authorAlias || p.author || os?.username || 'user';
       const dateStr = p.createdAt ? new Date(p.createdAt).toLocaleDateString(navigator.language || 'en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : '';
-      const tagsStr = p.tags ? (Array.isArray(p.tags) ? p.tags.join(', ') : String(p.tags)) : '';
+      const tagChip = (t) => `<span style="margin-left:6px;background:var(--tag-bg,rgba(196,83,47,0.08));color:var(--tag-text,#c4532f);padding:2px 8px;border-radius:4px;font-size:0.8rem">#${escapeHtml(t)}</span>`;
       const shareUrl = blogShareUrl(p);
 
       const allOtherPosts = Object.values(window.__blogPosts || {}).filter(x => x && x.id !== p.id && !x.deleted).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -5773,7 +5833,7 @@
               ${allOtherPosts.map(op => `
                 <div style="padding:10px 14px;background:var(--input-bg,#f8f9fa);border:1px solid var(--border-color,#eaebed);border-radius:8px;cursor:pointer" data-id="${escapeHtml(op.id)}" onclick="showPublicBlogOverlay(window.__blogPosts[this.dataset.id])">
                   <div style="font-weight:600;color:var(--bear-red,#c4532f)">${escapeHtml(op.title || 'Untitled')}</div>
-                  <small style="color:var(--text-muted,#959ba6)">${op.createdAt ? new Date(op.createdAt).toLocaleDateString(navigator.language || 'en-US') : ''}${op.tags ? ' · #' + escapeHtml(String(op.tags)) : ''}</small>
+                  <small style="color:var(--text-muted,#959ba6)">${op.createdAt ? new Date(op.createdAt).toLocaleDateString(navigator.language || 'en-US') : ''}${blogTags(op).map(t => ' #' + escapeHtml(t)).join('')}</small>
                 </div>
               `).join('')}
             </div>
@@ -5797,7 +5857,7 @@
             <h1 style="font-size:2.2rem;font-weight:800;letter-spacing:-0.02em;margin-bottom:8px;line-height:1.25">${escapeHtml(p.title || 'Untitled')}</h1>
             <div style="color:var(--text-muted,#959ba6);font-size:0.9rem;margin-bottom:32px">
               ${dateStr ? `<span>${escapeHtml(dateStr)}</span>` : ''}
-              ${tagsStr ? `<span style="margin-left:12px;background:var(--tag-bg,rgba(196,83,47,0.08));color:var(--tag-text,#c4532f);padding:2px 8px;border-radius:4px;font-size:0.8rem">#${escapeHtml(tagsStr)}</span>` : ''}
+              ${blogTags(p).map(tagChip).join('')}
             </div>
             <div id="pb-content" class="markdown-rendered-view" style="font-size:1.1rem">
               ${window.marked && window.DOMPurify ? DOMPurify.sanitize(window.marked.parse(p.content || '')) : escapeHtml(p.content || '').replace(/\n/g, '<br>')}
@@ -8894,7 +8954,16 @@ print("Welcome to Orto!")
     // ═══════════════════════════════════════════════════════════════
     const blogPosts = {};
     window.__blogPosts = blogPosts;
-    let blogMode = false, blogSelected = null;
+    let blogMode = false, blogSelected = null, blogTag = null;
+    // A post's hashtags: its Tags field plus every #tag written in the text (outside code), lowercase, no duplicates.
+    function blogTags(p) {
+      const field = (Array.isArray(p?.tags) ? p.tags : String(p?.tags || '').split(',')).map(t => String(t).trim().replace(/^#+/, ''));
+      const text = String(p?.content || '').replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '').replace(/https?:\/\/\S+/g, '');
+      const inText = [...text.matchAll(/(?:^|[\s(])#(\p{L}[\p{L}\p{N}_\/-]*)/gu)].map(m => m[1].replace(/\/+$/, ''));
+      return [...new Set([...field, ...inText].map(t => t.toLowerCase()).filter(Boolean))];
+    }
+    const blogTagPills = (tags) => tags.map(t => `<button type="button" class="bear-tag-pill${t === blogTag ? ' active' : ''}" data-tag="${escapeHtml(t)}" onclick="event.stopPropagation();blogFilterTag(this.dataset.tag)">#${escapeHtml(t)}</button>`).join('');
+    function blogFilterTag(t) { blogTag = blogTag === t ? null : t; renderBlog(); }
 
     function loadBlog() {
       if (os._space) return; // spaces have no public blog
@@ -8952,11 +9021,18 @@ print("Welcome to Orto!")
       document.getElementById('nav-blog').classList.remove('active');
     }
     function renderBlog() {
-      const posts = Object.values(blogPosts).sort((a, b) => b.createdAt - a.createdAt);
-      if (!blogPosts[blogSelected]) blogSelected = posts[0] ? posts[0].id : null;
+      const all = Object.values(blogPosts).sort((a, b) => b.createdAt - a.createdAt);
+      const counts = {};
+      for (const p of all) for (const t of blogTags(p)) counts[t] = (counts[t] || 0) + 1;
+      if (blogTag && !counts[blogTag]) blogTag = null;
+      document.getElementById('blog-tag-bar').innerHTML = Object.keys(counts).sort((a, b) => counts[b] - counts[a] || a.localeCompare(b))
+        .map(t => blogTagPills([t]).replace('</button>', ` ${counts[t]}</button>`)).join('');
+      const posts = blogTag ? all.filter(p => blogTags(p).includes(blogTag)) : all;
+      if (!posts.some(p => p.id === blogSelected)) blogSelected = posts[0] ? posts[0].id : null;
       document.getElementById('blog-items').innerHTML = posts.length ? posts.map(p => `
         <div class="blog-item ${p.id === blogSelected ? 'active' : ''}" data-id="${escapeHtml(p.id)}" onclick="blogSelect(this.dataset.id)">
-          <h4>${escapeHtml(p.title)}</h4><small>${p.createdAt ? new Date(p.createdAt).toLocaleDateString(navigator.language || 'en-US') : ''}${p.tags ? ' · ' + escapeHtml(String(p.tags)) : ''}</small>
+          <h4>${escapeHtml(p.title)}</h4><small>${p.createdAt ? new Date(p.createdAt).toLocaleDateString(navigator.language || 'en-US') : ''}</small>
+          <div class="blog-tags">${blogTagPills(blogTags(p))}</div>
         </div>`).join('') : '<div class="blog-empty">No posts yet.<br>Use New post to publish one.</div>';
       const cur = blogPosts[blogSelected];
       document.getElementById('blog-reader').innerHTML = cur
@@ -8968,6 +9044,7 @@ print("Welcome to Orto!")
           </div>
           <article class="markdown-rendered-view">
             <h1>${escapeHtml(cur.title)}</h1>
+            <div class="blog-tags" style="margin:-8px 0 18px">${blogTagPills(blogTags(cur))}</div>
             ${window.marked && window.DOMPurify ? DOMPurify.sanitize(window.marked.parse(cur.content || '')) : escapeHtml(cur.content || '').replace(/\n/g, '<br>')}
           </article>`
         : '';
@@ -9010,19 +9087,27 @@ print("Welcome to Orto!")
       const bg = document.createElement('div');
       bg.className = 'cal-modal-bg'; bg.id = 'cal-modal-bg';
       bg.onclick = (e) => { if (e.target === bg) bg.remove(); };
-      bg.innerHTML = `<div class="cal-modal">
+      bg.innerHTML = `<div class="cal-modal blog-editor">
         <label>Title<input type="text" id="blog-e-title" value="${escapeHtml(p ? p.title : '')}"></label>
-        <label>Tags (comma separated)<input type="text" id="blog-e-tags" value="${escapeHtml(p ? String(p.tags || '') : '')}"></label>
-        <label>Content (Markdown, public)<textarea id="blog-e-content" rows="12" style="width:100%;font:inherit;background:var(--input-bg);color:var(--text-primary);border:1px solid var(--border-color);border-radius:7px;padding:8px">${escapeHtml(p ? p.content : '')}</textarea></label>
-        <div class="cal-actions"><button class="cal-btn" id="blog-e-cancel">Cancel</button><button class="cal-btn primary" id="blog-e-save">Publish</button></div></div>`;
+        <label>Tags (comma separated; #hashtags in the text count too)<input type="text" id="blog-e-tags" placeholder="travel, recipes" value="${escapeHtml(p ? (Array.isArray(p.tags) ? p.tags.join(', ') : String(p.tags || '')) : '')}"></label>
+        <div class="blog-e-body"><label for="blog-e-content">Content (Markdown, public)</label><textarea id="blog-e-content">${escapeHtml(p ? p.content : '')}</textarea><div class="blog-e-preview markdown-rendered-view" id="blog-e-preview" hidden></div></div>
+        <div class="cal-actions"><button class="cal-btn" id="blog-e-toggle" style="margin-right:auto"><i class="ti ti-eye"></i> Preview</button><button class="cal-btn" id="blog-e-cancel">Cancel</button><button class="cal-btn primary" id="blog-e-save" title="Ctrl+Enter">Publish</button></div></div>`;
       document.body.appendChild(bg);
       document.getElementById('blog-e-cancel').onclick = () => bg.remove();
+      const ta = document.getElementById('blog-e-content'), pv = document.getElementById('blog-e-preview'), tg = document.getElementById('blog-e-toggle');
+      tg.onclick = () => {
+        const show = pv.hidden;
+        if (show) pv.innerHTML = window.marked && window.DOMPurify ? DOMPurify.sanitize(window.marked.parse(ta.value || '')) : escapeHtml(ta.value).replace(/\n/g, '<br>');
+        pv.hidden = !show; ta.hidden = show;
+        tg.innerHTML = show ? '<i class="ti ti-pencil"></i> Write' : '<i class="ti ti-eye"></i> Preview';
+      };
+      bg.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); document.getElementById('blog-e-save').click(); } });
       document.getElementById('blog-e-save').onclick = async () => {
         const v = (k) => document.getElementById('blog-e-' + k).value.trim();
         if (!v('title') || !v('content')) return showToast('Title and content are required');
         try {
           const r = await os.publishBlogPost({ title: v('title'), content: v('content'), tags: v('tags'), id: id || null, createdAt: p ? p.createdAt : Date.now(), authorAlias: blogName() });
-          blogSelected = r.id; bg.remove(); showToast('Post published (public)');
+          blogSelected = r.id; blogTag = null; bg.remove(); showToast('Post published (public)');
         } catch (e) { showToast(e.message); }
       };
       document.getElementById('blog-e-title').focus();
@@ -9031,7 +9116,7 @@ print("Welcome to Orto!")
       if (!confirm('Delete this post?')) return;
       try { await os.deleteBlogPost(id); delete blogPosts[id]; document.getElementById('count-blog').textContent = Object.keys(blogPosts).length; renderBlog(); showToast('Post deleted'); } catch (e) { showToast(e.message); }
     }
-    Object.assign(window, { openBlog, blogRename, blogSelect, blogEdit, blogDelete, blogPublicView, blogShareLink });
+    Object.assign(window, { openBlog, blogRename, blogSelect, blogEdit, blogDelete, blogPublicView, blogShareLink, blogFilterTag });
 
 
     // ═══════════════════════════════════════════════════════════════

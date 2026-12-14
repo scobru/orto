@@ -2,6 +2,7 @@ import { copyToClipboard } from '../engine/clipboard.js';
 import { openInEditor } from '../engine/editor.js';
 import { openUrl } from '../engine/open.js';
 import { truncate } from '../engine/screen.js';
+import { postTags } from '../store.js';
 import { drawModal, drawStyledLine, drawTextInput, formatRelativeTime, renderMarkdownLines } from '../engine/widgets.js';
 
 export class BlogView {
@@ -46,9 +47,10 @@ export class BlogView {
   }
 
   async _editInEditor(post = null, initialTitle = '', initialTags = []) {
+    const tagLine = `Tags: ${(post ? post.tags || [] : initialTags).join(', ')}`;
     const initial = post
-      ? `# ${post.title}\n\n${post.content || ''}`
-      : `# ${initialTitle || 'New Post'}\n\nWrite your public post here...\n`;
+      ? `# ${post.title}\n${tagLine}\n\n${post.content || ''}`
+      : `# ${initialTitle || 'New Post'}\n${tagLine}\n\nWrite your public post here... #hashtags in the text become tags too.\n`;
     try {
       const res = openInEditor(initial, {
         ext: '.md',
@@ -60,14 +62,18 @@ export class BlogView {
       if (post && !res.changed) { this.toast('No changes'); return; }
       const lines = res.text.split('\n');
       const title = lines[0]?.startsWith('# ') ? (lines[0].slice(2).trim() || initialTitle || post?.title || 'Untitled') : (initialTitle || post?.title || 'Untitled');
-      const start = lines[0]?.startsWith('# ') ? (lines[1] === '' ? 2 : 1) : 0;
+      let start = lines[0]?.startsWith('# ') ? 1 : 0;
+      let tags = post?.tags || initialTags;
+      const tm = /^tags:(.*)$/i.exec(lines[start] || '');
+      if (tm) { tags = tm[1].split(',').map((t) => t.trim().replace(/^#+/, '')).filter(Boolean); start++; }
+      if (lines[start] === '') start++;
       const content = lines.slice(start).join('\n').trim();
       if (!content) { this.toast('Post content cannot be empty', 'error'); return; }
       const pub = await this.store.publishPost({
         id: post?.id || null,
         title,
         content,
-        tags: post?.tags || initialTags,
+        tags,
         createdAt: post?.createdAt || Date.now()
       });
       this.selectedId = pub.id;
@@ -197,7 +203,7 @@ export class BlogView {
   getHints() {
     if (this.store.activeSpace) return 'Blog is Personal-only  ·  s: switch to Personal workspace';
     if (this.searchMode) return 'Type to filter posts  ·  Enter: apply  ·  Esc: clear';
-    return 'n:new post ($EDITOR)  e:edit  o:open blog  y:copy URL  R:copy RSS  d:delete  /:search';
+    return 'n:new post ($EDITOR)  e:edit  o:open blog  y:copy URL  R:copy RSS  d:delete  /:search (#tag)';
   }
 
   render(screen, theme, area) {
@@ -240,7 +246,7 @@ export class BlogView {
           const ry = area.y + 1 + i * 2;
           screen.fill(area.x + 1, ry, iw, 2, ' ', { fg: theme.fg, bg });
           screen.text(area.x + 2, ry, (sel ? '▸ ' : '  ') + truncate(p.title || 'Untitled', iw - 4), { fg: theme.fg, bg, bold: sel });
-          const meta = [formatRelativeTime(p.createdAt), (p.tags || []).map((t) => '#' + t).join(' ')].filter(Boolean).join(' · ');
+          const meta = [formatRelativeTime(p.createdAt), postTags(p).map((t) => '#' + t).join(' ')].filter(Boolean).join(' · ');
           screen.text(area.x + 4, ry + 1, truncate(meta, iw - 4), { fg: theme.fgMuted, bg });
         }
       }
@@ -250,7 +256,7 @@ export class BlogView {
       const px = wide ? area.x + listW : area.x;
       const pw = wide ? area.w - listW : area.w;
       screen.box(px, area.y, pw, area.h, {
-        title: current ? current.title : 'Public Blog',
+        title: current ? [current.title, ...postTags(current).map((t) => '#' + t)].join(' ') : 'Public Blog',
         rightTitle: truncate(this._blogUrl(), Math.floor(pw / 2)),
         borderColor: this.pane === 'preview' ? theme.borderFocus : theme.border,
         bg: theme.panelBg,

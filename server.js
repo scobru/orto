@@ -808,6 +808,13 @@ export function createServer(opts = {}) {
     const safeUtc = (t) => { const d = new Date(t); return Number.isFinite(d.getTime()) ? d.toUTCString() : new Date(0).toUTCString(); };
     const posts = q.list.all(user.id, 'posts').map(toRecord).filter((p) => !p.deleted && p.title).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 50);
     const home = `${base}/blog/${encodeURIComponent(user.name)}`;
+    // hashtags: the Tags field plus every #tag in the text outside code, as in the app and blog.html
+    const tagsOf = (p) => {
+      const field = (Array.isArray(p.tags) ? p.tags : String(p.tags || '').split(',')).map((t) => String(t).trim().replace(/^#+/, ''));
+      const text = String(p.content || '').replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '').replace(/https?:\/\/\S+/g, '');
+      const inText = [...text.matchAll(/(?:^|[\s(])#(\p{L}[\p{L}\p{N}_/-]*)/gu)].map((m) => m[1].replace(/\/+$/, ''));
+      return [...new Set([...field, ...inText].map((t) => t.toLowerCase()).filter(Boolean))];
+    };
     const para = (t) => String(t || '').split(/\n{2,}/).map((x) => '<p>' + xmlEsc(x.trim()).replace(/\n/g, '<br>') + '</p>').join('');
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
@@ -819,7 +826,7 @@ export function createServer(opts = {}) {
 ${posts.length ? `<lastBuildDate>${safeUtc(posts[0].createdAt)}</lastBuildDate>` : ''}
 ${posts.map((p) => {
       const link = `${home}?post=${encodeURIComponent(p.id || p.soul)}`;
-      return `<item><title>${xmlEsc(p.title)}</title><link>${xmlEsc(link)}</link><guid isPermaLink="true">${xmlEsc(link)}</guid><pubDate>${safeUtc(p.createdAt)}</pubDate><description>${xmlEsc(String(p.content || '').replace(/\s+/g, ' ').slice(0, 300))}</description><content:encoded>${cdata(para(p.content))}</content:encoded></item>`;
+      return `<item><title>${xmlEsc(p.title)}</title><link>${xmlEsc(link)}</link><guid isPermaLink="true">${xmlEsc(link)}</guid><pubDate>${safeUtc(p.createdAt)}</pubDate>${tagsOf(p).map((t) => `<category>${xmlEsc(t)}</category>`).join('')}<description>${xmlEsc(String(p.content || '').replace(/\s+/g, ' ').slice(0, 300))}</description><content:encoded>${cdata(para(p.content))}</content:encoded></item>`;
     }).join('\n')}
 </channel>
 </rss>
