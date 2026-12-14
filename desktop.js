@@ -11,7 +11,7 @@ const dataDir = process.env.ORTO_DATA ||= (p === 'win32' ? path.join(process.env
   : p === 'darwin' ? path.join(home, 'Library', 'Application Support', 'Orto')
   : path.join(process.env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'orto'));
 
-if (/^(freenet-|backup$)/.test(process.argv[2] || '')) { // hand the command to server.js's own CLI (it checks argv[1])
+if (/^(freenet-|remote-|backup$)/.test(process.argv[2] || '')) { // hand the command to server.js's own CLI (it checks argv[1])
   process.argv[1] = fileURLToPath(new URL('./server.js', import.meta.url));
   await import('./server.js');
 } else {
@@ -21,14 +21,19 @@ if (/^(freenet-|backup$)/.test(process.argv[2] || '')) { // hand the command to 
   const open = () => spawn(p === 'win32' ? 'cmd' : p === 'darwin' ? 'open' : 'xdg-open',
     p === 'win32' ? ['/c', 'start', '', url] : [url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
 
-  // Freenet sync only once an identity exists (Orto freenet-identity --new); needs fdev and a running Freenet node.
-  // The account is the only one in this data folder, or ORTO_FREENET_USER when there are several.
-  // shortcut: fdev runs synchronously, so the local UI waits while a sync runs; move to a worker if that bites.
-  let lastErr = '';
-  const freenet = async () => {
-    if (!loadIdentity(dataDir)) return;
-    try { console.log('Freenet sync:', JSON.stringify(await server.freenetSync(process.env.ORTO_FREENET_USER))); lastErr = ''; }
-    catch (e) { if (e.message !== lastErr) console.warn('Freenet sync skipped:', (lastErr = e.message)); }
+  // Two optional syncs, each on once set up:
+  // - with another Orto server, e.g. your VPS (Orto remote-login https://your-server --user <name>), over HTTPS;
+  // - with Freenet (Orto freenet-identity --new): needs fdev and a running Freenet node. The account is the only one in
+  //   this data folder, or ORTO_FREENET_USER when there are several.
+  // shortcut: fdev runs synchronously, so the local UI waits while a Freenet sync runs; move to a worker if that bites.
+  const lastErr = {};
+  const run = async (what, fn) => {
+    try { const r = await fn(); if (r?.pulled || r?.pushed) console.log(what + ' sync:', JSON.stringify(r)); lastErr[what] = ''; }
+    catch (e) { if (e.message !== lastErr[what]) console.warn(what + ' sync skipped:', (lastErr[what] = e.message)); }
+  };
+  const syncAll = async () => {
+    await run('Server', () => server.remoteSync());
+    if (loadIdentity(dataDir)) await run('Freenet', () => server.freenetSync(process.env.ORTO_FREENET_USER));
   };
 
   const server = createServer({ dataDir });
@@ -39,6 +44,6 @@ if (/^(freenet-|backup$)/.test(process.argv[2] || '')) { // hand the command to 
   server.listen(port, '127.0.0.1', () => {
     console.log(`Orto on ${url}\nData: ${dataDir}\nClose this window to stop it.`);
     open();
-    freenet(); setInterval(freenet, Number(process.env.ORTO_FREENET_SYNC_MIN || 5) * 60000).unref();
+    syncAll(); setInterval(syncAll, Number(process.env.ORTO_SYNC_MIN || process.env.ORTO_FREENET_SYNC_MIN || 5) * 60000).unref();
   });
 }

@@ -469,10 +469,22 @@ export function createServer(opts = {}) {
     const actorId = u.user_id;
 
     if (demoOn && u.name === DEMO.user) { // the demo account is public: no sharing, no public posts, no password change, bounded size
-      const off = (a === 'password') || (a === '2fa') || (a === 'feed') || (a === 'sp') || (a === 'keys' && req.method !== 'GET') || (a === 's' && req.method !== 'GET') || (a === 'c' && b === 'posts' && req.method !== 'GET');
+      const off = (a === 'password') || (a === 'sync' && req.method !== 'GET') || (a === '2fa') || (a === 'feed') || (a === 'sp') || (a === 'keys' && req.method !== 'GET') || (a === 's' && req.method !== 'GET') || (a === 'c' && b === 'posts' && req.method !== 'GET');
       const full = (a === 'c' && req.method === 'PUT' && !q.get.get(u.user_id, b || '', c || '') && q.recordCount.get(u.user_id).n >= DEMO.maxRecords)
         || (a === 'files' && ((req.method === 'POST' && !b) || b === 'begin') && (q.fileCount.get(u.user_id).n + pendingPartStats(u.user_id).count) >= DEMO.maxFiles);
       if (off || full) throw new HttpError(403, 'Not available in the demo');
+    }
+
+    if (a === 'sync') { // server-to-server sync without Freenet (desktop <-> VPS): the whole encrypted state out, a last-write-wins merge in
+      const fsync = await import('./freenet-sync.js');
+      if (req.method === 'GET') return json(200, fsync.exportState(db, u.user_id));
+      if (req.method === 'POST') {
+        const { records } = await readJson(req, 256e6), now = Date.now() + 864e5; // a clock a day ahead at most: a bad stamp cannot pin a record forever
+        if (!records || typeof records !== 'object') throw new HttpError(400, 'records required');
+        const ok = Object.fromEntries(Object.entries(records).filter(([k, r]) => k.length <= 300 && r && Number.isFinite(r.updated_at) && r.updated_at <= now && (r.deleted === true || (typeof r.data === 'string' && r.data.startsWith('{')))));
+        return json(200, { applied: fsync.applyState(db, u.user_id, { records: ok }) });
+      }
+      throw new HttpError(405, 'Method not allowed');
     }
 
     if (a === 'keys') { // the user's ECDH key pair for shared spaces: public in clear, private sealed with their own key (created by the client at login)
@@ -907,13 +919,63 @@ ${posts.map((p) => {
     if (!user || user.name.startsWith('~')) throw new Error(userName ? 'Unknown user: ' + userName : 'no single account to sync: create one, or name it (--user / ORTO_FREENET_USER)');
     return (await import('./freenet-sync.js')).sync(db, dataDir, user.id);
   };
+  // Sync with another Orto server without Freenet (desktop <-> VPS). <data>/remote.json, written by remoteLogin, holds the
+  // server URL, the account name, a session and the login secret (it signs in, it cannot decrypt): keep it private.
+  const remoteFile = path.join(dataDir, 'remote.json');
+  const remoteLogin = async (r, otp) => {
+    const res = await fetch(r.server + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: r.name, auth: r.auth, ...(otp && { otp: String(otp) }) }) });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`${r.server}: ${body.error || res.status}`);
+    return body.token;
+  };
+  server.remoteLogin = async (serverUrl, name, password, otp) => {
+    const k = await deriveKeys(name, password), r = { server: String(serverUrl).replace(/\/+$/, ''), name: k.name, auth: k.auth };
+    if (!/^https:\/\/|^http:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(r.server)) throw new Error('Server URL must start with https:// (the login secret travels with it)');
+    r.token = await remoteLogin(r, otp);
+    const local = q.userByName.get(r.name); // same name and password here, so the data decrypts on both sides
+    if (!local) q.addUser.run(r.name, sha(r.auth), Date.now());
+    else if (!passOk(local, r.auth)) throw new Error(`The local account ${r.name} has another password: use the same one on both servers`);
+    fs.writeFileSync(remoteFile, JSON.stringify(r, null, 2), { mode: 0o600 });
+    return { server: r.server, name: r.name };
+  };
+  server.remoteSync = async () => {
+    let r;
+    try { r = JSON.parse(fs.readFileSync(remoteFile, 'utf8')); } catch (_) { return null; } // not set up
+    const user = q.userByName.get(r.name);
+    if (!user) throw new Error('Unknown local user ' + r.name + ': run remote-login again');
+    const call = async (method, body) => {
+      for (let retry = 0; ; retry++) {
+        const res = await fetch(r.server + '/api/sync', { method, headers: { authorization: 'Bearer ' + r.token, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+        if (res.status === 401 && !retry) { // session expired (30 days): sign in again; with two-factor that needs a person
+          try { r.token = await remoteLogin(r); } catch (e) { throw new Error(e.message + ' (run remote-login again)'); }
+          fs.writeFileSync(remoteFile, JSON.stringify(r, null, 2), { mode: 0o600 });
+          continue;
+        }
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(`${r.server}: ${out.error || res.status}`);
+        return out;
+      }
+    };
+    const fsync = await import('./freenet-sync.js');
+    // shortcut: the whole state travels both ways each round; send only rows changed since the last round if accounts grow large
+    const pulled = fsync.applyState(db, user.id, await call('GET'));
+    const { applied: pushed } = await call('POST', fsync.exportState(db, user.id));
+    return { server: r.server, pulled, pushed };
+  };
   server.dataDir = dataDir;
   return server;
 }
 
+/** Read a line from the terminal without echoing it (passwords). */
+async function askHidden(prompt) {
+  const rl = (await import('node:readline')).createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+  rl._writeToOutput = (s) => { if (s.includes(prompt)) process.stdout.write(s); }; // shortcut: private readline hook, the usual way to mute it
+  try { return await new Promise((ok) => rl.question(prompt, ok)); } finally { rl.close(); process.stdout.write('\n'); }
+}
+
 // realpath: npx / npm link start us through a symlink in node_modules/.bin
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
-  if (process.argv[2]?.startsWith('freenet-')) { // node server.js freenet-identity [--new | --import <64 hex>] | freenet-sync --user <name>
+  if (/^(freenet|remote)-/.test(process.argv[2] || '')) { // node server.js freenet-identity [--new | --import <64 hex>] | freenet-sync --user <name>
     const fs_ = await import('./freenet-sync.js'), arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : undefined; };
     const srv = createServer();
     try {
@@ -927,6 +989,13 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(file
         console.log(JSON.stringify({ publicKey: id.pub, secretKey: process.argv.includes('--show-secret') ? id.secret : '(hidden: add --show-secret to print it, then back it up)' }, null, 2));
       } else if (process.argv[2] === 'freenet-sync') {
         console.log(JSON.stringify(await srv.freenetSync(arg('--user')), null, 2));
+      } else if (process.argv[2] === 'remote-login') { // remote-login <https://server> --user <name> [--otp <code>]; password: prompt or ORTO_PASS
+        const url = process.argv[3], name = arg('--user');
+        if (!url || !name) throw new Error('Usage: remote-login <https://server> --user <name> [--otp <code>]');
+        const pass = process.env.ORTO_PASS || await askHidden('Password: ');
+        console.log(JSON.stringify(await srv.remoteLogin(url, name, pass, arg('--otp')), null, 2));
+      } else if (process.argv[2] === 'remote-sync') {
+        console.log(JSON.stringify(await srv.remoteSync() ?? 'Not set up: run remote-login first', null, 2));
       } else throw new Error('Unknown command: ' + process.argv[2]);
     } catch (e) { console.error(e.message); process.exitCode = 1; }
     srv.close(); // closes the database
