@@ -995,6 +995,31 @@ console.log('Projects (SDK, CLI, Trash & Linking)');
   assert.ok(t1.soul && e1.soul);
 }
 
+console.log('17. Server-to-server sync (desktop <-> VPS)');
+{
+  const desk = createServer({ dataDir: path.join(dir, 'desktop'), webDir: dir });
+  await new Promise((r) => desk.listen(0, '127.0.0.1', r));
+  const vps = await client('sync-user', 'sync-pass');
+  const ev = { start: '2026-10-05T10:00:00Z', end: '2026-10-05T11:00:00Z' };
+  const { soul: s1 } = await vps.writeCalendarEvent({ title: 'From VPS', ...ev });
+  assert.equal(await desk.remoteSync(), null); // not set up yet
+  await assert.rejects(desk.remoteLogin(url, 'sync-user', 'wrong'), /Wrong username or password/);
+  await desk.remoteLogin(url, 'sync-user', 'sync-pass'); // also creates the local account
+  assert.equal((await desk.remoteSync()).pulled, 1);
+  const dc = new Orto({ server: 'http://127.0.0.1:' + desk.address().port }); await dc.login('sync-user', 'sync-pass'); clients.push(dc);
+  assert.deepEqual((await dc.readCalendarEvents()).map((e) => e.title), ['From VPS']);
+  await dc.writeCalendarEvent({ title: 'From desktop', ...ev });
+  await dc.deleteCalendarEvent(s1);
+  const rf = path.join(dir, 'desktop', 'remote.json'), cfg = JSON.parse(fs.readFileSync(rf, 'utf8'));
+  fs.writeFileSync(rf, JSON.stringify({ ...cfg, token: 'expired' })); // an expired session signs in again by itself
+  assert.equal((await desk.remoteSync()).pushed, 2);
+  assert.deepEqual((await vps.readCalendarEvents()).map((e) => e.title), ['From desktop']);
+  assert.deepEqual(await desk.remoteSync(), { server: url, pulled: 0, pushed: 0 }); // nothing new either way
+  const far = await vps._json('POST', '/sync', { records: { 'calendar:x': { data: '{"data":"e1.x"}', updated_at: Date.now() + 1e10, deleted: false } } });
+  assert.equal(far.applied, 0); // a stamp from the future is refused
+  desk.close();
+}
+
 // A syntax error in the page's inline script blanks the whole web app.
 const { execFileSync } = await import('node:child_process');
 for (const [, attrs = '', code] of fs.readFileSync(new URL('./web/index.html', import.meta.url), 'utf8').matchAll(/<script(\s[^>]*)?>([\s\S]*?)<\/script>/g)) {

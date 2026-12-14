@@ -124,6 +124,16 @@ export function buildDelta(db, id, userId, since = id.lastPush, remote = null) {
   return { signed: JSON.stringify({ records, updated_at: ts }), ts, count: entries.length };
 }
 
+/** Every synced row and deletion of a user, still encrypted, as a state applyState() takes: server-to-server sync (/api/sync). */
+export function exportState(db, userId) {
+  const ph = SYNC_COLLS.map(() => '?').join(','), records = {};
+  for (const r of db.prepare(`SELECT coll, soul, data, updated_at FROM records WHERE user_id = ? AND coll IN (${ph})`).all(userId, ...SYNC_COLLS))
+    records[rowKey(r)] = { data: r.data, updated_at: r.updated_at, deleted: false };
+  if (hasTombstones(db)) for (const t of db.prepare(`SELECT coll, soul, updated_at FROM tombstones WHERE user_id = ? AND coll IN (${ph})`).all(userId, ...SYNC_COLLS))
+    records[rowKey(t)] ??= { data: '', updated_at: t.updated_at, deleted: true };
+  return { records };
+}
+
 /** Last-write-wins merge of a vault state into SQLite. Returns how many rows were written. */
 export function applyState(db, userId, vault) {
   const get = db.prepare('SELECT updated_at FROM records WHERE user_id = ? AND coll = ? AND soul = ?');
