@@ -1,6 +1,6 @@
 name: desktop
-# Portable zips (Node runtime + app + launcher) for Windows, macOS (Intel/Apple silicon) and Linux.
-# Tag v* publishes them on the GitHub release; manual run or PR only keeps them as artifacts.
+# Executables for Windows, macOS (Intel/Apple silicon) and Linux: a Node single executable (sea.cjs) named Orto
+# next to the app folder, zipped. Tag v* publishes them on the GitHub release; manual run only keeps them as artifacts.
 on:
   push: { tags: ['v*'] }
   workflow_dispatch:
@@ -8,30 +8,53 @@ permissions: { contents: write }
 env: { NODE_VERSION: 22.22.0 }
 jobs:
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, targets: win-x64 linux-x64 linux-arm64 }
+          - { os: macos-latest, targets: darwin-arm64 darwin-x64 } # codesign only exists on macOS
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build zips
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ env.NODE_VERSION }}' }
+      - name: Build executables
         run: |
           set -e
-          for t in win-x64 darwin-arm64 darwin-x64 linux-x64 linux-arm64; do
+          # no code cache or snapshot: the same blob works in every target's node binary
+          echo '{"main":"sea.cjs","output":"sea.blob","disableExperimentalSEAWarning":true}' > sea.json
+          node --experimental-sea-config sea.json
+          fuse=NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2
+          for t in ${{ matrix.targets }}; do
             d=orto-$t; mkdir -p $d/app
-            cp server.js orto.js demo.js freenet-sync.js desktop.js package.json $d/app/; cp -r web contracts $d/app/
+            cp server.js orto.js ml-kem768.js demo.js freenet-sync.js desktop.js package.json $d/app/; cp -r web contracts $d/app/
             n=node-v$NODE_VERSION-$t
             if [ $t = win-x64 ]; then
               curl -fsSLO https://nodejs.org/dist/v$NODE_VERSION/$n.zip; unzip -q $n.zip
-              cp $n/node.exe $d/node.exe
-              printf '@echo off\r\n"%%~dp0node.exe" --no-warnings "%%~dp0app\\desktop.js"\r\npause\r\n' > $d/Orto.cmd
+              cp $n/node.exe $d/Orto.exe
+              npx -y postject $d/Orto.exe NODE_SEA_BLOB sea.blob --sentinel-fuse $fuse
             else
               curl -fsSLO https://nodejs.org/dist/v$NODE_VERSION/$n.tar.gz; tar xzf $n.tar.gz
-              cp $n/bin/node $d/node
-              l=Orto.sh; [ ${t#darwin} != $t ] && l=Orto.command
-              printf '#!/bin/sh\ncd "$(dirname "$0")" && exec ./node --no-warnings app/desktop.js\n' > $d/$l; chmod +x $d/$l $d/node
+              cp $n/bin/node $d/Orto; chmod +x $d/Orto
+              if [ ${t#darwin} != $t ]; then
+                codesign --remove-signature $d/Orto
+                npx -y postject $d/Orto NODE_SEA_BLOB sea.blob --sentinel-fuse $fuse --macho-segment-name NODE_SEA
+                codesign --sign - $d/Orto
+              else
+                npx -y postject $d/Orto NODE_SEA_BLOB sea.blob --sentinel-fuse $fuse
+              fi
             fi
-            zip -qr $d.zip $d
+            [ $t = linux-x64 ] && $d/Orto freenet-identity 2>&1 | grep -q 'No identity yet' # smoke test: the app loads
+            zip -qry $d.zip $d
           done
       - uses: actions/upload-artifact@v4
-        with: { name: desktop, path: orto-*.zip }
-      - if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        with: { name: desktop-${{ matrix.os }}, path: orto-*.zip }
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: desktop-*, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
         with: { files: orto-*.zip }

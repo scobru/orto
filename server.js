@@ -901,8 +901,10 @@ ${posts.map((p) => {
   };
   // Optional Freenet replication (see freenet-sync.js): SQLite stays the primary store, this only merges rows in and out.
   server.freenetSync = async (userName) => {
-    const user = q.userByName.get(String(userName || '').trim().toLowerCase());
-    if (!user || user.name.startsWith('~')) throw new Error('Unknown user: ' + userName);
+    const users = userName ? [q.userByName.get(String(userName).trim().toLowerCase())].filter(Boolean)
+      : db.prepare("SELECT * FROM users WHERE name NOT LIKE '~%'").all(); // no name: the only account (desktop, one user)
+    const user = users.length === 1 ? users[0] : null;
+    if (!user || user.name.startsWith('~')) throw new Error(userName ? 'Unknown user: ' + userName : 'no single account to sync: create one, or name it (--user / ORTO_FREENET_USER)');
     return (await import('./freenet-sync.js')).sync(db, dataDir, user.id);
   };
   server.dataDir = dataDir;
