@@ -67,6 +67,9 @@
   #index a { font-size: 1.15rem; font-weight: 600; text-decoration: none; }
   #index a:hover { text-decoration: underline; }
   #index p { margin: .45rem 0 0; color: var(--mut); font-size: 0.95rem; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: .4rem 0 0; }
+  .tags a, #index .tags a { font-size: .8rem; font-weight: 500; text-decoration: none; background: color-mix(in srgb, var(--acc) 12%, transparent); padding: 1px 8px; border-radius: 6px; }
+  .tags a.on, #index .tags a.on { background: var(--acc); color: var(--bg); }
   nav { display: flex; justify-content: space-between; gap: 1rem; margin-top: 3rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }
 </style>
 </head>
@@ -83,6 +86,14 @@
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return new TextDecoder().decode(bytes);
+  }
+
+  // A post's hashtags: its Tags field plus every #tag in the text (outside code), lowercase, no duplicates. Same rule as the app.
+  function postTags(p) {
+    const field = (Array.isArray(p.tags) ? p.tags : String(p.tags || '').split(',')).map(t => String(t).trim().replace(/^#+/, ''));
+    const text = String(p.content || '').replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '').replace(/https?:\/\/\S+/g, '');
+    const inText = [...text.matchAll(/(?:^|[\s(])#(\p{L}[\p{L}\p{N}_\/-]*)/gu)].map(m => m[1].replace(/\/+$/, ''));
+    return [...new Set([...field, ...inText].map(t => t.toLowerCase()).filter(Boolean))];
   }
 
   function renderMarkdown(el, md) {
@@ -111,10 +122,12 @@
       const el = document.createElement('article');
       const h = document.createElement('h1'); h.textContent = p.title || 'Untitled';
       const d = document.createElement('small'); d.textContent = p.createdAt ? new Date(p.createdAt).toLocaleDateString() : '';
+      const tags = document.createElement('div'); tags.className = 'tags';
+      for (const t of postTags(p)) { const s = document.createElement('a'); s.textContent = '#' + t; tags.append(s); }
       const body = document.createElement('div');
       body.style.marginTop = '1rem';
       renderMarkdown(body, p.content || '');
-      el.append(h, d, body);
+      el.append(h, d, tags, body);
       root.append(el);
     } catch (e) {
       document.getElementById('posts').textContent = 'Cannot open this post.';
@@ -125,6 +138,7 @@
     let name = '';
     try { name = decodeURIComponent(params.get('user') || location.pathname.split('/')[2] || ''); } catch (_) {}
     const only = params.get('post');
+    const tag = (params.get('tag') || '').toLowerCase();
     if (name) {
       document.getElementById('who').textContent = name;
       document.title = name + ' · Blog';
@@ -137,18 +151,32 @@
     const link = (p) => '?' + userQ + 'post=' + encodeURIComponent(p.id || p.soul);
     const a = (href, text) => { const el = document.createElement('a'); el.href = href; el.textContent = text; return el; };
     const date = (p) => { const d = document.createElement('small'); d.textContent = new Date(p.createdAt).toLocaleDateString(); return d; };
+    const home = '/blog/' + encodeURIComponent(name) + (userQ ? '?' + userQ.slice(0, -1) : '');
+    const tagLinks = (p) => {
+      const box = document.createElement('div'); box.className = 'tags';
+      for (const t of postTags(p)) { const el = a('?' + userQ + 'tag=' + encodeURIComponent(t), '#' + t); if (t === tag) el.className = 'on'; box.append(el); }
+      return box;
+    };
     fetch('/api/u/' + encodeURIComponent(name) + '/posts').then(r => r.ok ? r.json() : Promise.reject()).then(list => {
       const posts = list.filter(p => !p.deleted).sort((a, b) => b.createdAt - a.createdAt);
       const root = document.getElementById('posts');
       root.textContent = posts.length ? '' : 'No posts.';
       if (!only) {
+        const shown = tag ? posts.filter(p => postTags(p).includes(tag)) : posts;
+        if (tag) {
+          const head = document.createElement('p');
+          head.append('Posts tagged ', Object.assign(document.createElement('strong'), { textContent: '#' + tag }), ' · ', a(home, 'All posts'));
+          root.append(head);
+          document.title = '#' + tag + ' · ' + name;
+        }
         const ul = document.createElement('ul'); ul.id = 'index';
-        for (const p of posts) {
+        for (const p of shown) {
           const li = document.createElement('li');
           const ex = document.createElement('p'); ex.textContent = (p.content || '').replace(/[#*_>`\[\]()!-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 160);
-          li.append(a(link(p), p.title || 'Untitled'), document.createElement('br'), date(p), ex); ul.append(li);
+          li.append(a(link(p), p.title || 'Untitled'), document.createElement('br'), date(p), tagLinks(p), ex); ul.append(li);
         }
-        if (posts.length) root.append(ul);
+        if (shown.length) root.append(ul);
+        else if (tag) root.append('No posts with this tag.');
         return;
       }
       const i = posts.findIndex(p => (p.id || p.soul) === only);
@@ -159,10 +187,10 @@
       const h = document.createElement('h2'); h.textContent = p.title || 'Untitled';
       const body = document.createElement('div');
       renderMarkdown(body, p.content || '');
-      el.append(h, date(p), body);
+      el.append(h, date(p), tagLinks(p), body);
       const nav = document.createElement('nav');
       nav.append(posts[i - 1] ? a(link(posts[i - 1]), '← ' + (posts[i - 1].title || 'Newer')) : document.createElement('span'),
-        a('/blog/' + encodeURIComponent(name), 'All posts'),
+        a(home, 'All posts'),
         posts[i + 1] ? a(link(posts[i + 1]), (posts[i + 1].title || 'Older') + ' →') : document.createElement('span'));
       root.append(el, nav);
     }).catch(() => { document.getElementById('posts').textContent = 'Not found.'; });

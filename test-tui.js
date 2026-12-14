@@ -35,7 +35,7 @@ import {
   renderMarkdownLines,
   toggleChecklistLine
 } from './tui/engine/widgets.js';
-import { OrtoStore } from './tui/store.js';
+import { OrtoStore, postTags } from './tui/store.js';
 import { BlogView } from './tui/views/blog.js';
 import { ContactsView } from './tui/views/contacts.js';
 import { FeedsView, htmlToPlainText } from './tui/views/feeds.js';
@@ -348,6 +348,8 @@ try {
 
   const post = await store.publishPost({ title: 'Hello M3', content: 'Public post body', tags: ['orto'] });
   assert(store.getPosts().some((p) => p.id === post.id));
+  assert.deepEqual(postTags({ tags: 'Orto, #Viaggi', content: 'Ciao #viaggi e #Cucina (#ok/sub) ma non `#code`, #123 o https://x.io/#frag' }), ['orto', 'viaggi', 'cucina', 'ok/sub']);
+  assert(store.getPosts({ query: '#orto' }).some((p) => p.id === post.id));
   await store.deletePost(post.id);
 
   const fd = await store.addFeed('https://example.com/rss.xml', { title: 'Example Feed', folder: 'Tech' });
