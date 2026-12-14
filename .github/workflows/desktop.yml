@@ -12,7 +12,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, targets: win-x64 linux-x64 linux-arm64 }
-          - { os: macos-latest, targets: darwin-arm64 darwin-x64 } # codesign only exists on macOS
+          - { os: macos-15-intel, targets: darwin-arm64 darwin-x64 } # codesign only exists on macOS; Intel pool: macos-latest (arm64) often finds no runner
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
