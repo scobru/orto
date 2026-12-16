@@ -198,7 +198,7 @@ const bytes = await os.downloadFile(up.id);
 os.onTask((task, soul, deleted) => console.log(task, deleted));             // live updates (SSE)
 ```
 
-Collections: `Vault`, `CalendarEvent`, `Task`, `Bookmark`, `Contact`, `Secret` each have `write*`, `get*`, `read*`, `delete*`, `on*`; plus `uploadFile/listFiles/downloadFile/deleteFile` (and `uploadFileChunked`, `readFileRange` for big files and streaming; `moveFile`, `fileGroups`, `addFileGroup`, `renameFileGroup` for folders, albums and playlists), `shareNote/shareFile/listShares/unshare` (+ `readShare(link)`), `exportAll/importAll/changePassword` and `publishBlogPost/readBlogPosts/getBlogPost/deleteBlogPost/onPost`. See [llm.txt](llm.txt).
+Collections: `Vault`, `CalendarEvent`, `Task`, `Bookmark`, `Contact`, `Secret` each have `write*`, `get*`, `read*`, `delete*`, `on*`; plus `uploadFile/listFiles/downloadFile/deleteFile` (and `uploadFileChunked`, `readFileRange` for big files and streaming; `moveFile`, `fileGroups`, `addFileGroup`, `renameFileGroup` for folders, albums and playlists), `shareNote/shareFile/listShares/unshare` (+ `readShare(link)`), `exportAll/importAll/changePassword/recoveryKey` and `publishBlogPost/readBlogPosts/getBlogPost/deleteBlogPost/onPost`. See [llm.txt](llm.txt).
 
 ## HTTP API
 

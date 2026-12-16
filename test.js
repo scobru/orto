@@ -328,6 +328,19 @@ const np = await client('pwc-user', 'new-pass', false);
 assert.equal((await np._get('vault', pn.soul)).title, 'Keep me');
 assert.deepEqual(await np.downloadFile(pf.id), fbytes);
 assert.equal((await pwc._get('vault', pn.soul)).title, 'Keep me'); // the client that changed it keeps working
+
+console.log('13b. Recovery key');
+const rkOld = pwc.recoveryKey();
+assert.match(rkOld, /^orto-rk1\./);
+const rec = new Orto({ server: url }); clients.push(rec);
+await rec.login('pwc-user', null, { recoveryKey: rkOld });
+assert.equal((await rec._get('vault', pn.soul)).title, 'Keep me');
+await rec.changePassword('after-recovery');
+assert.notEqual(rec.recoveryKey(), rkOld);
+await assert.rejects(new Orto({ server: url }).login('pwc-user', null, { recoveryKey: rkOld }), (e) => e.status === 401);
+await assert.rejects(new Orto({ server: url }).login('pwc-user', null, { recoveryKey: 'orto-rk1.bad' }), /recovery key/);
+const after = await client('pwc-user', 'after-recovery', false);
+assert.deepEqual(await after.downloadFile(pf.id), fbytes);
 await assert.rejects(dev2._json('GET', '/c/vault'), (e) => e.status === 401); // other sessions signed out
 // interrupted run: everything re-encrypted but the login secret not swapped yet; re-running finishes it
 const rs = await client('rs-user', 'a1');
