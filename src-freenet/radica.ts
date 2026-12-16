@@ -6,9 +6,11 @@ import { api } from "./chunks";
 
 // shortcut: Radica's feed contract code (current + legacy generations) and app path are pinned here
 const FEED_CODE_HASHES = [
+  "1de9075bc1c26691d00dccfc15bccb11a8a6aea13424d2eab1de835b6a581bce", // v4
   "e2809fdacbeeccd70a43a9651d6d59b8591a2d35ca0581ef709dd02f17a53367", // v3: length-prefixed signatures, PoW, caps
   "34c54f5687fa2807470907a05bd72070c03215505f8dcd1e35eb8c169e02343c", // v2
   "6eed3cbfb9e9931660dc86c13834a1e24c4e14e547cd66cd2eb1f7a59950d5b6", // v1
+  "b1dd80fb71ed06047ded921e00dc4ad330c92cfd6299a1427423c56b5d8bba73",
 ];
 export const RADICA_PATH = "/v1/contract/web/Ex88TLL48HQPA6CuYQuhc2zKFjcEdUeHbreNBrfVL2Sw/";
 
