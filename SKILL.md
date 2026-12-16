@@ -17,7 +17,7 @@ node cli.js register --user <u> --pass <p> --server http://host:8787   # first t
 Server URL: `--server` or `ORTO_SERVER` (default `https://orto.scobrudot.dev`). Credentials: `--user/--pass`, or `ORTO_USER`/`ORTO_PASS` in `.env` (see `.env.example`). Run the server with `npm start` (Node >= 22.5).
 
 Rules for agents:
-1. Username is case-insensitive, the password is case-sensitive; never alter the user's credentials. There is no password recovery.
+1. Username is case-insensitive, the password is case-sensitive; never alter the user's credentials. There is no password recovery except the recovery key the user downloaded in Settings (`login(name, null, {recoveryKey})`, then `changePassword`).
 2. Never print or store the password in notes, logs or commits.
 3. Registration may be closed (`ORTO_REGISTRATION=closed`): ask the user for an existing account.
 4. Read commands accept `--count`, `--limit/-n`, `--page/-p`, `--offset`, `--table/-t` so large collections do not flood the context.

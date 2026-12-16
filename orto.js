@@ -227,8 +227,24 @@ export async function deriveKeys(username, password) {
   const enc = new TextEncoder();
   const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
   const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', iterations: 210000, salt: enc.encode('zenos:v1:' + name) /* the pre-rename name: part of the key derivation, never change it or every login stops opening its data */ }, base, 512));
-  const vaultSecret = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array([...enc.encode('orto-vault-v1|'), ...bits.slice(0, 32)])))); // Freenet vault identity (Ed25519 seed)
-  return { name, key: await crypto.subtle.importKey('raw', bits.slice(0, 32), 'AES-GCM', false, ['encrypt', 'decrypt']), auth: toB64(bits.slice(32)), vaultSecret };
+  return keysFromBits(name, bits);
+}
+
+async function keysFromBits(name, bits) {
+  const vaultSecret = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array([...new TextEncoder().encode('orto-vault-v1|'), ...bits.slice(0, 32)])))); // Freenet vault identity (Ed25519 seed)
+  return { name, key: await crypto.subtle.importKey('raw', bits.slice(0, 32), 'AES-GCM', false, ['encrypt', 'decrypt']), auth: toB64(bits.slice(32)), vaultSecret, recovery: RK + toB64u(bits) };
+}
+
+/**
+ * Recovery key: the 512 PBKDF2 bits themselves, so it opens the account like the password does (and is as secret).
+ * It belongs to the current password: a password change makes a new one.
+ */
+const RK = 'orto-rk1.';
+function keysFromRecovery(username, recoveryKey) {
+  const name = String(username ?? '').trim().toLowerCase(), s = String(recoveryKey ?? '').trim();
+  let bits = null; try { if (s.startsWith(RK)) bits = fromB64u(s.slice(RK.length)); } catch (_) {}
+  if (!name || bits?.length !== 64) throw new Error('Username and a recovery key (orto-rk1.…) are required');
+  return keysFromBits(name, bits);
 }
 
 const asList = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map(x => String(x).trim()).filter(Boolean);
@@ -407,14 +423,16 @@ export class Orto {
    * Derive keys and sign in. `create: true` registers the account first (if the server allows it).
    * Throws an Error with `.status` 404 when the user does not exist yet, and one with `.otpRequired` when the account has
    * two-factor sign-in and `otp` (a 6-digit code or a recovery code) is missing.
+   * `recoveryKey` (from recoveryKey()) signs in without the password; then call changePassword() to set a new one.
    */
-  async login(username, password, { create = false, delegation = null, otp = null } = {}) {
+  async login(username, password, { create = false, delegation = null, otp = null, recoveryKey = null } = {}) {
     this._closed = false;
     this._kpc = null;
     this._vaults = null;
     this._views = new Set();
     this._memFiles?.clear();
-    const { name, key, auth, vaultSecret } = await deriveKeys(username, password);
+    const { name, key, auth, vaultSecret, recovery } = await (recoveryKey && !create ? keysFromRecovery(username, recoveryKey) : deriveKeys(username, password));
+    this._recovery = recovery;
     if (this.mode === 'freenet') {
       const token = 'fn-' + name;
       Object.assign(this, { key, token, username: name, pair: { pub: name }, _auth: auth });
@@ -1972,8 +1990,15 @@ export class Orto {
     const me = await this._json('GET', '/keys'); // the sealed private key of the shared spaces moves to the new key too
     if (me.priv) { const o = await this._openEither(me.priv, this.key, next.key); if (o && !o.fresh) await this._json('POST', '/keys', { pub: me.pub, priv: await seal(next.key, o.v) }); }
     await this._json('POST', '/password', { auth: this._auth, newAuth: next.auth });
-    Object.assign(this, { key: next.key, _auth: next.auth });
+    Object.assign(this, { key: next.key, _auth: next.auth, _recovery: next.recovery });
     return { status: 'changed' };
+  }
+
+  /** The recovery key of this account (see login's `recoveryKey`). Keep it offline: it opens your data like the password. */
+  recoveryKey() {
+    this._needKey();
+    if (this._space) throw new Error('The recovery key belongs to your own account, not to a space');
+    return this._recovery;
   }
 
   /**

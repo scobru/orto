@@ -4293,6 +4293,7 @@
           <i class="ti ti-lock-open"></i> Unlock Orto
         </button>
       </div>
+      <p class="login-footer-desc" id="recover-row"><a href="#" onclick="recoverLogin();return false" style="color:inherit">Forgot password? Use your recovery key</a></p>
       <p class="login-footer-desc hidden" id="demo-row"><a href="#" onclick="demoLogin();return false" style="color:inherit"><i class="ti ti-sparkles"></i> Try the demo account</a></p>
       <p class="login-footer-desc" id="server-row"><a href="#" onclick="serverConfig();return false" style="color:inherit">Server</a></p>
       <p class="login-footer-desc" id="toggle-mode-row"><a href="#" id="toggle-mode-btn" style="color:var(--text-muted);font-size:11.5px;text-decoration:none;"></a></p>
@@ -6224,7 +6225,7 @@
             if (!otp || !otp.trim()) throw e;
             pair = await root.login(userInput, passInput, { otp: otp.trim() });
           } else {
-          if (e.status !== 404 || !confirm('No account "' + userInput + '" on this server. Create it?\n\nThere is no password recovery: if you forget it, your data cannot be read.')) throw e;
+          if (e.status !== 404 || !confirm('No account "' + userInput + '" on this server. Create it?\n\nThere is no password reset: if you forget it, your data cannot be read. Download your recovery key from Settings once you are in.')) throw e;
           pair = await root.login(userInput, passInput, { create: true });
           }
         }
@@ -6245,6 +6246,33 @@
           btn.disabled = false;
         }
       }
+    }
+
+    // Lost password: sign in with the recovery key, then set a new password (everything is re-encrypted, like a password change)
+    async function recoverLogin() {
+      const name = document.getElementById('user-input').value.trim() || (prompt('Username:') || '').trim();
+      if (!name) return;
+      const rk = (prompt('Recovery key (orto-rk1.…):') || '').trim();
+      if (!rk) return;
+      try {
+        const r = new Orto({ server: serverUrl });
+        try { await r.login(name, null, { recoveryKey: rk }); }
+        catch (e) {
+          if (!e.otpRequired) throw e;
+          const otp = prompt('Two-factor code from your authenticator app (or a recovery code):');
+          if (!otp || !otp.trim()) throw e;
+          await r.login(name, null, { recoveryKey: rk, otp: otp.trim() });
+        }
+        const p1 = prompt('Recovery key accepted. New password (at least 8 characters):') || '';
+        if (p1.length < 8) return alert('Use at least 8 characters. Nothing changed.');
+        if (p1 !== prompt('Repeat the new password:')) return alert('Passwords do not match. Nothing changed.');
+        showToast('Re-encrypting everything…');
+        await r.changePassword(p1);
+        r.close();
+        alert('Password changed. Your old recovery key no longer works: sign in, then download the new one from Settings.');
+        document.getElementById('user-input').value = name;
+        document.getElementById('pass-input').value = '';
+      } catch (e) { alert('Recovery failed: ' + e.message + (e.status ? '' : ' (nothing is lost: you can retry)')); }
     }
 
     // Page storage can be lost (new tab, cleared data, sandboxed frame), so the node's identity delegate also keeps the
@@ -6326,6 +6354,7 @@
       if (currentModeIsFreenet) {
         if (serverRow) serverRow.classList.add('hidden');
         if (demoRow) demoRow.classList.add('hidden');
+        document.getElementById('recover-row')?.classList.add('hidden');
         if (subtitle) subtitle.innerHTML = 'Personal Workspace on Freenet<br>Sign in with your Sovereign Identity.';
         if (fnSection) fnSection.classList.remove('hidden');
         if (classicForm) classicForm.classList.add('hidden');
@@ -6356,7 +6385,7 @@
           if (noKeyBox) noKeyBox.classList.remove('hidden');
         }
       } else {
-        if (serverRow) serverRow.classList.remove('hidden');
+        if (serverRow) serverRow.classList.remove('hidden'); document.getElementById('recover-row')?.classList.remove('hidden');
         if (fnSection) fnSection.classList.add('hidden');
         if (classicForm) classicForm.classList.remove('hidden');
         if (subtitle) subtitle.innerHTML = 'Self-hosted Workspace<br>Enter your master credentials to unlock.';
@@ -10512,6 +10541,9 @@ print("Welcome to Orto!")
           <i class="ti ti-info-circle"></i> Once enabled, you will find <b>Suggest tags</b> and <b>Suggest emoji</b> in the note options menu (···).</p>
         ${isFreenet ? '' : '<h4>Shared links</h4><div id="st-shares"><p class="hint">Loading…</p></div>'}
         ${isFreenet || isDemo ? '' : '<h4>Two-factor sign-in</h4><div id="st-2fa"><p class="hint">Loading…</p></div>'}
+        ${isFreenet || isDemo ? '' : `<h4>Recovery key</h4>
+        <p class="hint">Lets you set a new password if you forget this one (there is no other way back in: your data is encrypted with the password). It opens your account like the password does: keep it offline. Download a new one after every password change.</p>
+        <div class="cal-actions" style="justify-content:flex-start"><button class="cal-btn" id="st-rk"><i class="ti ti-download"></i> Download recovery key</button></div>`}
         ${isFreenet || isDemo ? '' : `<h4>Password</h4>
         <p class="hint">Changes the encryption key: everything is re-encrypted and your other sessions are signed out. Export first; it can take a while with many files.</p>
         <input type="password" id="st-pw1" placeholder="New password" autocomplete="new-password"><input type="password" id="st-pw2" placeholder="Repeat new password" autocomplete="new-password">`}
@@ -10587,6 +10619,10 @@ print("Welcome to Orto!")
       };
       drawFreenet();
 
+      if ($('st-rk')) $('st-rk').onclick = () => {
+        try { download(new Blob([`Orto recovery key for ${root.username} on ${serverUrl || location.origin}\nIt opens your account like your password: keep it offline. It stops working when you change the password.\n\n${root.recoveryKey()}\n`], { type: 'text/plain' }), `orto-recovery-${root.username}.txt`); }
+        catch (e) { showToast(e.message); }
+      };
       if ($('st-pw')) $('st-pw').onclick = async () => {
         const p1 = $('st-pw1').value;
         if (p1.length < 8) return showToast('Use at least 8 characters');
@@ -10599,7 +10635,7 @@ print("Welcome to Orto!")
           for (const c of [bmCache, notesCache, calCache, tasksCache, projectsCache]) { try { c.reset(); } catch (_) {} }
           mediaParams.clear();
           try { if (hasServiceWorker()) navigator.serviceWorker.controller?.postMessage({ type: 'orto-media-clear' }); } catch (_) {}
-          showToast('Password changed'); closeModal();
+          showToast('Password changed: download your new recovery key'); closeModal();
         }
         catch (e) { showToast(e.message + ' (nothing is lost: you can retry with the same new password)'); $('st-pw').disabled = false; }
       };
@@ -10848,6 +10884,7 @@ ${codes}
       login();
     }
     window.demoLogin = demoLogin;
+    window.recoverLogin = recoverLogin;
 
     function serverConfig() {
       let saved = []; try { saved = JSON.parse(safeStore.getItem('ortoServers') || '[]'); } catch (_) { }
