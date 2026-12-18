@@ -566,6 +566,17 @@ try {
   await os15.restoreTask(tk1.soul);
   assert.equal((await os15.readTasks()).length, 1);
 
+  // 3b. Habit (Freenet vault sync)
+  const hb1 = await os15.writeHabit({ name: 'Meditate', days: ['2026-12-18'] });
+  assert.equal((await os15.readHabits()).length, 1);
+  await os15.trashHabit(hb1.soul);
+  assert.equal((await os15.readHabits()).length, 0);
+  assert.equal(await os15.getHabit(hb1.soul), null);
+  assert.equal((await os15.readHabits({ includeTrash: true })).length, 1);
+  await os15.restoreHabit(hb1.soul);
+  assert.equal((await os15.readHabits()).length, 1);
+  assert.deepEqual((await os15.getHabit(hb1.soul)).days, ['2026-12-18']);
+
   // 4. Bookmark
   const bm1 = await os15.writeBookmark({ title: 'Trash BM', url: 'https://trash.example' });
   assert.equal((await os15.readBookmarks()).length, 1);

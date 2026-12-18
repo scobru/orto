@@ -259,7 +259,7 @@ const checkLinks = (links) => {
 /** What contracts/vault accepts (is_valid_key, MAX_RECORD_DATA_BYTES): anything else would make it refuse the whole update. */
 const utf8Len = (s) => new TextEncoder().encode(s).length;
 const vaultable = (key, rec) => /^[^\s|\x00-\x1f\x7f]{1,160}$/.test(key) && key.includes(':') && (rec.deleted || (typeof rec.data === 'string' && utf8Len(rec.data) <= 2 * 1024 * 1024));
-const COLLECTIONS = ['vault', 'projects', 'calendar', 'tasks', 'bookmarks', 'contacts', 'secrets', 'feeds', 'files', 'shares']; // encrypted ones; `posts` is public
+const COLLECTIONS = ['vault', 'projects', 'calendar', 'tasks', 'bookmarks', 'contacts', 'secrets', 'feeds', 'files', 'shares', 'habits']; // encrypted ones; `posts` is public
 // Freenet keeps no browser storage between visits, so the vault carries posts too: they are public, stored as plain JSON in `data`
 const VAULT_COLLS = [...COLLECTIONS, 'posts', 'spaces']; // `spaces`: one encrypted record, the list of your Freenet spaces
 const toVault = (coll, rec) => rec && coll === 'posts' && !rec.deleted ? { ...rec, data: JSON.stringify(rec) } : rec;
@@ -2325,6 +2325,54 @@ export class Orto {
   async tasksFor({ kind = 'note', soul }) {
     return (await this.readTasks()).filter(t => (t.links || []).some(l => l.kind === kind && l.soul === soul) || (kind === 'project' && t.projectId === soul));
   }
+
+  // ─── Habits ─────────────────────────────────────────────────────────
+
+  /**
+   * @param {{soul?:string, name:string, days?:string[], createdAt?:number, trash?:boolean}} habit
+   */
+  async writeHabit({ soul = null, ...habit }) {
+    this._needKey();
+    const name = String(habit.name || '').trim();
+    if (!name) throw new Error('name is required');
+    const days = [...new Set((Array.isArray(habit.days) ? habit.days : []).map(d => String(d || '').trim()).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort().slice(-400);
+    const now = Date.now();
+    const habitSoul = soul || this._newSoul('hab-');
+    const trash = !!habit.trash;
+    await this.put('habits', habitSoul, {
+      name,
+      days,
+      createdAt: habit.createdAt != null ? Number(habit.createdAt) : now,
+      trash
+    });
+    return { soul: habitSoul, status: 'saved', updatedAt: now, trash };
+  }
+
+  async getHabit(soul, { includeTrash = false } = {}) {
+    const h = await this._get('habits', soul);
+    return h && (includeTrash || !h.trash) && h.name ? h : null;
+  }
+
+  async readHabits({ includeTrash = false } = {}) {
+    return (await this._readAll('habits'))
+      .filter(h => (includeTrash || !h.trash) && h.name)
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  }
+
+  async trashHabit(soul) {
+    const h = await this.getHabit(soul, { includeTrash: true });
+    if (!h) throw new Error('Habit not found: ' + soul);
+    return this.writeHabit({ ...h, soul, trash: true });
+  }
+
+  async restoreHabit(soul) {
+    const h = await this.getHabit(soul, { includeTrash: true });
+    if (!h) throw new Error('Habit not found: ' + soul);
+    return this.writeHabit({ ...h, soul, trash: false });
+  }
+
+  deleteHabit(soul) { return this._del('habits', soul); }
+  onHabit(callback, known = null) { return this._on('habits', callback, () => true, false, known); }
 
   // ─── Projects (Encrypted Workspaces & Link Hubs) ────────────────
 

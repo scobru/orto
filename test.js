@@ -176,6 +176,22 @@ await os.restoreTask(tt.soul);
 assert((await os.readTasks()).some(x => x.soul === tt.soul));
 await os.deleteTask(tt.soul);
 
+// 3b. Habit
+const th = await os.writeHabit({ name: 'Walk 10k', days: ['2026-12-18', '2026-12-17', '2026-12-18', 'bad-date'] });
+assert(th.soul.startsWith('hab-'));
+const gotHabit = await os.getHabit(th.soul);
+assert.deepEqual(gotHabit.days, ['2026-12-17', '2026-12-18']);
+assert((await os.readHabits()).some(x => x.soul === th.soul));
+await os.trashHabit(th.soul);
+assert(!(await os.readHabits()).some(x => x.soul === th.soul));
+assert.equal(await os.getHabit(th.soul), null);
+assert((await os.readHabits({ includeTrash: true })).some(x => x.soul === th.soul));
+await os.restoreHabit(th.soul);
+assert((await os.readHabits()).some(x => x.soul === th.soul));
+const expHabit = await os.exportAll({ files: false });
+assert(expHabit.collections.habits.some(x => x.soul === th.soul));
+await os.deleteHabit(th.soul);
+
 // 4. Bookmark
 const tb = await os.writeBookmark({ title: 'Trash BM Test', url: 'https://trash.test' });
 assert((await os.readBookmarks()).some(x => x.soul === tb.soul));
