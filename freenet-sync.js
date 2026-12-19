@@ -16,6 +16,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { PUBLIC_BLOG_SALT, toBase58 } from './orto.js';
+
+export { PUBLIC_BLOG_SALT };
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PKCS8 = Buffer.from('302e020100300506032b657004220420', 'hex');
@@ -54,6 +57,8 @@ export function createIdentity(dataDir, secretHex, salt) {
 }
 
 export const paramsHex = (id) => id.pub + id.salt;
+export const blogParamsHex = (id) => id.pub + PUBLIC_BLOG_SALT;
+export const blogKey = (id) => toBase58(Buffer.from(id.pub, 'hex'));
 
 /** One record, signed using an already-parsed keypair and hex parameters. */
 function signWithKey(priv, pHex, key, data, updated_at, deleted = false) {
@@ -191,10 +196,88 @@ const withTmp = (fn) => {
   try { return fn(tmp); } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
 };
 
-/** Instance id (base58) of this identity's vault contract. */
-export function contractId(id) {
+/** Public blog posts changed after `since` (or differing from `remote`), signed for the public blog vault contract. */
+export function buildBlogDelta(db, id, userId, since = id.lastBlogPush || 0, remote = null) {
+  const rows = remote
+    ? db.prepare("SELECT soul, data, updated_at FROM records WHERE user_id = ? AND coll = 'posts'").all(userId)
+    : db.prepare("SELECT soul, data, updated_at FROM records WHERE user_id = ? AND coll = 'posts' AND updated_at > ?").all(userId, since);
+  const tombRows = hasTombstones(db)
+    ? (remote
+      ? db.prepare("SELECT soul, updated_at FROM tombstones WHERE user_id = ? AND coll = 'posts'").all(userId)
+      : db.prepare("SELECT soul, updated_at FROM tombstones WHERE user_id = ? AND coll = 'posts' AND updated_at > ?").all(userId, since))
+    : [];
+  const remoteMap = remote?.records || null;
+  const entries = [];
+  for (const r of rows) {
+    const k = `posts:${r.soul}`;
+    let data = '';
+    try {
+      const parsed = JSON.parse(String(r.data ?? ''));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      data = JSON.stringify(parsed);
+    } catch (_) { continue; }
+    if (!vaultable(k, data, false)) continue;
+    if (remoteMap && remoteMap[k] && r.updated_at <= remoteMap[k].updated_at) continue;
+    entries.push({ k, data, updated_at: r.updated_at, deleted: false });
+  }
+  for (const t of tombRows) {
+    const k = `posts:${t.soul}`;
+    if (!vaultable(k, '', true)) continue;
+    if (remoteMap && remoteMap[k] && t.updated_at <= remoteMap[k].updated_at) continue;
+    entries.push({ k, data: '', updated_at: t.updated_at, deleted: true });
+  }
+  if (!entries.length) return null;
+  const { priv } = keyFromSecret(id.secret);
+  const pHex = blogParamsHex(id);
+  const records = Object.fromEntries(entries.map((e) => [e.k, signWithKey(priv, pHex, e.k, e.data, e.updated_at, e.deleted)]));
+  const ts = Math.max(...entries.map((e) => e.updated_at));
+  return { signed: JSON.stringify({ records, updated_at: ts }), ts, count: entries.length };
+}
+
+/** Last-write-wins merge of a public blog vault state into SQLite `posts` (and `tombstones`). Returns how many rows were written. */
+export function applyBlogState(db, userId, vault) {
+  const get = db.prepare("SELECT updated_at FROM records WHERE user_id = ? AND coll = 'posts' AND soul = ?");
+  const put = db.prepare("INSERT INTO records VALUES (?, 'posts', ?, ?, ?) ON CONFLICT (user_id, coll, soul) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at");
+  const del = db.prepare("DELETE FROM records WHERE user_id = ? AND coll = 'posts' AND soul = ?");
+  const withTombs = hasTombstones(db);
+  const getTomb = withTombs ? db.prepare("SELECT updated_at FROM tombstones WHERE user_id = ? AND coll = 'posts' AND soul = ?") : null;
+  const putTomb = withTombs ? db.prepare("INSERT INTO tombstones VALUES (?, 'posts', ?, ?) ON CONFLICT (user_id, coll, soul) DO UPDATE SET updated_at = excluded.updated_at") : null;
+  const delTomb = withTombs ? db.prepare("DELETE FROM tombstones WHERE user_id = ? AND coll = 'posts' AND soul = ?") : null;
+  let n = 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const [k, r] of Object.entries(vault.records || {})) {
+      if (!k.startsWith('posts:') || !r) continue;
+      const soul = k.slice(6);
+      if (!soul) continue;
+      const cur = get.get(userId, soul);
+      const curTomb = getTomb ? getTomb.get(userId, soul) : null;
+      const curTs = Math.max(cur ? cur.updated_at : -1, curTomb ? curTomb.updated_at : -1);
+      if (curTs >= r.updated_at) continue;
+      if (r.deleted) {
+        del.run(userId, soul);
+        if (putTomb) putTomb.run(userId, soul, r.updated_at);
+      } else {
+        let parsed = null;
+        try { parsed = JSON.parse(String(r.data ?? '')); } catch (_) { continue; }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        put.run(userId, soul, JSON.stringify(parsed), r.updated_at);
+        if (delTomb) delTomb.run(userId, soul);
+      }
+      n++;
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch (_) {}
+    throw e;
+  }
+  return n;
+}
+
+/** Instance id (base58) of this identity's vault contract (or public blog contract when `pHex` is passed). */
+export function contractId(id, pHex = paramsHex(id)) {
   return withTmp((tmp) => {
-    const out = fdev(['execute', 'get-contract-id', '--code', WASM(), '--parameters', tmp('params.bin', Buffer.from(paramsHex(id), 'hex'))]);
+    const out = fdev(['execute', 'get-contract-id', '--code', WASM(), '--parameters', tmp('params.bin', Buffer.from(pHex, 'hex'))]);
     const m = out.match(/[1-9A-HJ-NP-Za-km-z]{43,44}/);
     if (!m) throw new Error('Could not read the contract id from fdev: ' + out.trim());
     return m[0];
@@ -203,10 +286,10 @@ export function contractId(id) {
 
 const emptyState = () => JSON.stringify({ records: {}, updated_at: 0 });
 
-export function publish(id, cid) {
+export function publish(id, cid, pHex = paramsHex(id)) {
   return withTmp((tmp) => {
-    fdev(['execute', 'put', '--code', WASM(), '--parameters', tmp('params.bin', Buffer.from(paramsHex(id), 'hex')), 'contract', '--state', tmp('state.json', emptyState())]);
-    return cid || contractId(id);
+    fdev(['execute', 'put', '--code', WASM(), '--parameters', tmp('params.bin', Buffer.from(pHex, 'hex')), 'contract', '--state', tmp('state.json', emptyState())]);
+    return cid || contractId(id, pHex);
   });
 }
 
@@ -218,12 +301,12 @@ export function fetchVault(id, cid = contractId(id)) {
   });
 }
 
-/** One round: pull what others wrote, then push what changed here. SQLite is touched only through applyState. */
+/** One round: pull what others wrote, then push what changed here (private vault + public blog vault). SQLite is touched only through applyState/applyBlogState. */
 export function sync(db, dataDir, userId) {
   const id = loadIdentity(dataDir);
   if (!id) throw new Error('No Freenet identity yet: run `freenet-identity --new` (or `--import <key>`).');
   const cid = contractId(id);
-  const res = { pulled: 0, pushed: 0 };
+  const res = { pulled: 0, pushed: 0, blogPulled: 0, blogPushed: 0 };
   let exists = true;
   let remoteVault = null;
   try {
@@ -236,6 +319,21 @@ export function sync(db, dataDir, userId) {
     withTmp((tmp) => { fdev(['execute', 'update', cid, tmp('delta.json', d.signed)]); });
     res.pushed = d.count;
     id.lastPush = d.ts;
+  }
+  const bHex = blogParamsHex(id);
+  const blogCid = contractId(id, bHex);
+  let blogExists = true;
+  let remoteBlog = null;
+  try {
+    remoteBlog = fetchVault(id, blogCid);
+    res.blogPulled = applyBlogState(db, userId, remoteBlog);
+  } catch (e) { blogExists = false; if (!/not found|NotFound/i.test(String(e.stderr || e.message))) throw e; }
+  const bd = buildBlogDelta(db, id, userId, blogExists ? (id.lastBlogPush || 0) : 0, blogExists ? remoteBlog : { records: {}, updated_at: 0 });
+  if (bd) {
+    if (!blogExists) { publish(id, blogCid, bHex); id.lastBlogPush = 0; }
+    withTmp((tmp) => { fdev(['execute', 'update', blogCid, tmp('blog-delta.json', bd.signed)]); });
+    res.blogPushed = bd.count;
+    id.lastBlogPush = bd.ts;
   }
   id.lastPull = Date.now();
   saveIdentity(dataDir, id);

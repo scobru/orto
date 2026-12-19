@@ -2,84 +2,495 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
-<title>Blog</title>
+<title>Orto · Blogs</title>
 <link id="feed" rel="alternate" type="application/rss+xml">
 <link rel="stylesheet" href="/vendor/fonts.css">
 <style>
   :root {
     color-scheme: light dark;
+    --sidebar-bg: #14161b;
+    --sidebar-fg: #c9cdd6;
+    --sidebar-mut: #7f8694;
+    --sidebar-line: rgba(255, 255, 255, 0.08);
+    --sidebar-hover: rgba(255, 255, 255, 0.06);
+    --sidebar-active: rgba(224, 113, 75, 0.16);
     --bg: #fbfbfc;
+    --list-bg: #f4f5f7;
     --fg: #1a1d23;
-    --mut: #535863;
-    --line: #e6e8ec;
+    --mut: #59606c;
+    --line: #e4e7ec;
     --card: #ffffff;
+    --card-sel: #e8ebf0;
     --acc: #c4532f;
-    --code-bg: #f3f4f7;
+    --acc-bg: rgba(196, 83, 47, 0.11);
+    --code-bg: #f1f3f6;
     accent-color: var(--acc);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #1b1d23;
-      --fg: #f2f4f7;
-      --mut: #a2a8b4;
-      --line: #2c303a;
-      --card: #22252e;
+      --bg: #1e2026;
+      --list-bg: #181a20;
+      --fg: #eef0f4;
+      --mut: #9aa1ae;
+      --line: #2a2e38;
+      --card: #242730;
+      --card-sel: #2b2f3a;
       --acc: #e0714b;
-      --code-bg: #17191f;
+      --acc-bg: rgba(224, 113, 75, 0.16);
+      --code-bg: #15171d;
     }
   }
   @supports (color: light-dark(white, black)) {
     :root {
-      --bg: light-dark(#fbfbfc, #1b1d23);
-      --fg: light-dark(#1a1d23, #f2f4f7);
-      --mut: light-dark(#535863, #a2a8b4);
-      --line: light-dark(#e6e8ec, #2c303a);
-      --card: light-dark(#ffffff, #22252e);
+      --bg: light-dark(#fbfbfc, #1e2026);
+      --list-bg: light-dark(#f4f5f7, #181a20);
+      --fg: light-dark(#1a1d23, #eef0f4);
+      --mut: light-dark(#59606c, #9aa1ae);
+      --line: light-dark(#e4e7ec, #2a2e38);
+      --card: light-dark(#ffffff, #242730);
+      --card-sel: light-dark(#e8ebf0, #2b2f3a);
       --acc: light-dark(#c4532f, #e0714b);
-      --code-bg: light-dark(#f3f4f7, #17191f);
+      --acc-bg: light-dark(rgba(196, 83, 47, 0.11), rgba(224, 113, 75, 0.16));
+      --code-bg: light-dark(#f1f3f6, #15171d);
     }
   }
   * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
   body {
+    display: flex;
     background: var(--bg);
     color: var(--fg);
-    font: 17px/1.7 'Inter', system-ui, sans-serif;
-    max-width: 44rem;
-    margin: 0 auto;
-    padding: 32px 20px 72px;
+    font: 15px/1.6 'Inter', system-ui, sans-serif;
+    overflow: hidden;
     -webkit-font-smoothing: antialiased;
   }
   a { color: var(--acc); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
-  article { margin: 0 0 3rem; }
-  h1 { font-family: 'Outfit', 'Inter', system-ui, sans-serif; font-size: 1.55rem; letter-spacing: -0.02em; margin-bottom: 1.5rem; }
-  h2 { font-family: 'Outfit', 'Inter', system-ui, sans-serif; letter-spacing: -0.015em; margin-bottom: .3rem; }
-  small { color: var(--mut); }
-  img { max-width: 100%; height: auto; border-radius: 12px; }
-  pre, code { font-family: 'IBM Plex Mono', ui-monospace, monospace; background: var(--code-bg); border-radius: 6px; }
-  pre { padding: 14px 16px; overflow-x: auto; border: 1px solid var(--line); }
-  code { padding: 2px 6px; font-size: 0.9em; }
-  pre code { background: transparent; padding: 0; }
-  #index { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 14px; }
-  #index li { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 20px; transition: border-color .16s ease, transform .16s ease; }
-  #index li:hover { border-color: var(--acc); transform: translateY(-1px); }
-  #index a { font-size: 1.15rem; font-weight: 600; text-decoration: none; }
-  #index a:hover { text-decoration: underline; }
-  #index p { margin: .45rem 0 0; color: var(--mut); font-size: 0.95rem; }
-  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: .4rem 0 0; }
-  .tags a, #index .tags a { font-size: .8rem; font-weight: 500; text-decoration: none; background: color-mix(in srgb, var(--acc) 12%, transparent); padding: 1px 8px; border-radius: 6px; }
-  .tags a.on, #index .tags a.on { background: var(--acc); color: var(--bg); }
-  nav { display: flex; justify-content: space-between; gap: 1rem; margin-top: 3rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  .hidden { display: none !important; }
+
+  /* Column 1: Sites / Visited rail (Delta-style) */
+  .sites-rail {
+    width: 220px;
+    flex-shrink: 0;
+    background: var(--sidebar-bg);
+    color: var(--sidebar-fg);
+    border-right: 1px solid var(--sidebar-line);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .rail-head {
+    padding: 16px 14px 12px;
+    border-bottom: 1px solid var(--sidebar-line);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .rail-brand {
+    font-family: 'Outfit', 'Inter', system-ui, sans-serif;
+    font-weight: 700;
+    font-size: 1.05rem;
+    color: #fff;
+    letter-spacing: -0.02em;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .rail-brand small { font-size: 0.72rem; font-weight: 400; color: var(--sidebar-mut); }
+  .rail-open { font-size: 0.78rem; color: var(--acc); text-decoration: none; }
+  .rail-open:hover { text-decoration: underline; }
+  .rail-section {
+    padding: 12px 14px 6px;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--sidebar-mut);
+  }
+  .rail-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0 8px 10px;
+    list-style: none;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .site-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border-radius: 8px;
+    padding: 2px;
+    border: 1px solid transparent;
+  }
+  .site-row:hover { background: var(--sidebar-hover); }
+  .site-row.active {
+    background: var(--sidebar-active);
+    border-color: color-mix(in srgb, var(--acc) 55%, transparent);
+  }
+  .site-btn {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    padding: 7px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .site-btn strong {
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: #fff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .site-btn small {
+    font-family: 'IBM Plex Mono', ui-monospace, monospace;
+    font-size: 0.68rem;
+    color: var(--sidebar-mut);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .site-rm {
+    background: transparent;
+    border: 0;
+    color: var(--sidebar-mut);
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    flex-shrink: 0;
+    font-size: 0.95rem;
+    line-height: 1;
+  }
+  .site-rm:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+  .rail-foot {
+    padding: 10px 12px 14px;
+    border-top: 1px solid var(--sidebar-line);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .rail-empty {
+    padding: 8px 10px;
+    font-size: 0.78rem;
+    color: var(--sidebar-mut);
+  }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--fg);
+    font-size: 0.82rem;
+    font-weight: 500;
+    text-decoration: none;
+    transition: border-color .15s ease, background .15s ease;
+  }
+  .btn:hover { border-color: var(--acc); }
+  .btn-rail {
+    width: 100%;
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.14);
+    color: #f3f4f6;
+  }
+  .btn-rail:hover { border-color: var(--acc); background: rgba(224, 113, 75, 0.16); }
+  .btn-primary { background: var(--acc); border-color: var(--acc); color: #fff; }
+  .btn-primary:hover { filter: brightness(1.06); }
+
+  /* Column 2: Posts / Pages */
+  .posts-col {
+    width: 280px;
+    flex-shrink: 0;
+    background: var(--list-bg);
+    border-right: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .posts-head {
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .posts-head h2 {
+    margin: 0;
+    font-family: 'Outfit', 'Inter', system-ui, sans-serif;
+    font-size: 1rem;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .posts-head a { font-size: 0.78rem; text-decoration: none; flex-shrink: 0; }
+  .posts-label {
+    padding: 10px 16px 4px;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--mut);
+  }
+  .tag-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px 12px 8px;
+  }
+  .tag-bar:empty { display: none; }
+  .tag-pill {
+    border: 0;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    background: var(--acc-bg);
+    color: var(--acc);
+    text-decoration: none;
+  }
+  .tag-pill.active { background: var(--acc); color: #fff; }
+  .post-list {
+    flex: 1;
+    overflow-y: auto;
+    list-style: none;
+    margin: 0;
+    padding: 0 8px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .post-btn {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    border-radius: 8px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .post-btn:hover { background: var(--card); }
+  .post-btn.active { background: var(--card-sel); box-shadow: inset 2px 0 0 var(--acc); }
+  .post-btn strong { font-size: 0.9rem; font-weight: 600; line-height: 1.3; }
+  .post-btn small { font-size: 0.74rem; color: var(--mut); }
+  .posts-empty { padding: 20px 16px; font-size: 0.85rem; color: var(--mut); }
+
+  /* Column 3: Reader */
+  .reader-col {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+  }
+  .reader-bar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding: 12px 24px;
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .reader-meta {
+    font-size: 0.8rem;
+    color: var(--mut);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .reader-actions { display: flex; gap: 8px; flex-shrink: 0; }
+  .reader-body {
+    width: 100%;
+    max-width: 46rem;
+    margin: 0 auto;
+    padding: 36px 28px 80px;
+    font-size: 16.5px;
+    line-height: 1.75;
+  }
+  .reader-body h1 {
+    font-family: 'Outfit', 'Inter', system-ui, sans-serif;
+    font-size: 2rem;
+    letter-spacing: -0.02em;
+    line-height: 1.22;
+    margin: 0 0 8px;
+  }
+  .reader-body h2, .reader-body h3 {
+    font-family: 'Outfit', 'Inter', system-ui, sans-serif;
+    letter-spacing: -0.015em;
+  }
+  .article-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 26px;
+    color: var(--mut);
+    font-size: 0.85rem;
+  }
+  .article-content img { max-width: 100%; height: auto; border-radius: 10px; }
+  .article-content pre, .article-content code {
+    font-family: 'IBM Plex Mono', ui-monospace, monospace;
+    background: var(--code-bg);
+    border-radius: 6px;
+  }
+  .article-content pre { padding: 14px 16px; overflow-x: auto; border: 1px solid var(--line); }
+  .article-content code { padding: 2px 6px; font-size: 0.88em; }
+  .article-content pre code { background: transparent; padding: 0; }
+  .article-nav {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 40px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+    font-size: 0.88rem;
+  }
+  .article-nav button {
+    background: transparent;
+    border: 0;
+    color: var(--acc);
+    padding: 4px 0;
+    font-weight: 500;
+  }
+  .article-nav button:hover { text-decoration: underline; }
+  .empty-welcome {
+    max-width: 30rem;
+    margin: 72px auto;
+    padding: 0 24px;
+    text-align: center;
+  }
+  .empty-welcome h1 { font-family: 'Outfit', 'Inter', system-ui, sans-serif; margin: 0 0 10px; font-size: 1.7rem; }
+  .empty-welcome p { color: var(--mut); margin: 0 0 20px; }
+
+  /* Add blog dialog */
+  dialog {
+    width: min(440px, 92vw);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--card);
+    color: var(--fg);
+    padding: 20px;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+  }
+  dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+  dialog h2 { margin: 0 0 8px; font-family: 'Outfit', 'Inter', system-ui, sans-serif; font-size: 1.15rem; }
+  dialog p { margin: 0 0 12px; font-size: 0.84rem; color: var(--mut); }
+  dialog input {
+    width: 100%;
+    padding: 9px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+    margin-bottom: 10px;
+  }
+  .dlg-err { color: #d9382e; font-size: 0.82rem; min-height: 1.1em; margin: 0 0 10px; }
+  .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+  /* Legacy single-post #fblog view */
+  body.legacy-fblog { display: block; overflow: auto; max-width: 46rem; margin: 0 auto; padding: 32px 20px 72px; }
+  body.legacy-fblog .sites-rail, body.legacy-fblog .posts-col, body.legacy-fblog .reader-bar { display: none; }
+  body.legacy-fblog .reader-body { padding: 0; }
+
+  @media (max-width: 860px) {
+    body { flex-direction: column; overflow: auto; }
+    .sites-rail { width: 100%; max-height: 30vh; border-right: 0; border-bottom: 1px solid var(--sidebar-line); }
+    .rail-list { flex-direction: row; flex-wrap: nowrap; overflow-x: auto; padding: 0 8px 8px; }
+    .site-row { flex: 0 0 auto; min-width: 140px; }
+    .posts-col { width: 100%; max-height: 34vh; border-right: 0; border-bottom: 1px solid var(--line); }
+    .reader-col { overflow: visible; }
+    .reader-bar { padding: 10px 16px; }
+    .reader-body { padding: 24px 16px 60px; }
+  }
 </style>
 </head>
 <body>
-<h1><a id="who"></a></h1>
-<p><small><a id="rss">RSS</a></small></p>
-<main id="posts">Loading…</main>
+  <aside class="sites-rail" aria-label="Blogs">
+    <div class="rail-head">
+      <div class="rail-brand">
+        <span>Orto Blogs</span>
+        <small>Public</small>
+      </div>
+      <a class="rail-open" id="open-orto-link" href="/app">Open Orto ↗</a>
+    </div>
+    <div class="rail-section">Visited</div>
+    <ul class="rail-list" id="visited-list"></ul>
+    <div class="rail-foot">
+      <button type="button" class="btn btn-rail" id="add-blog-btn">+ Add Blog</button>
+    </div>
+  </aside>
+
+  <nav class="posts-col" aria-label="Posts">
+    <div class="posts-head">
+      <h2 id="active-blog-title">Blogs</h2>
+      <a id="rss-link" class="hidden" target="_blank" rel="noopener noreferrer">RSS</a>
+    </div>
+    <div class="posts-label">Posts</div>
+    <div class="tag-bar" id="tag-bar"></div>
+    <ul class="post-list" id="post-list"></ul>
+    <div class="posts-empty hidden" id="posts-empty"></div>
+  </nav>
+
+  <main class="reader-col">
+    <div class="reader-bar" id="reader-bar">
+      <span class="reader-meta" id="reader-meta">Public blog reader</span>
+      <div class="reader-actions">
+        <a class="btn hidden" id="open-orig-link" target="_blank" rel="noopener noreferrer">Original ↗</a>
+        <button type="button" class="btn hidden" id="copy-link-btn">Copy link</button>
+      </div>
+    </div>
+    <div class="reader-body" id="reader-body">
+      <div class="empty-welcome">
+        <h1>Orto Public Blogs</h1>
+        <p>Read public blogs on this server, on any other Orto server, or on Freenet.</p>
+        <button type="button" class="btn btn-primary" id="welcome-add-btn">+ Add Blog</button>
+      </div>
+    </div>
+  </main>
+
+  <dialog id="add-blog-dialog" aria-labelledby="add-blog-title">
+    <form method="dialog" id="add-blog-form">
+      <h2 id="add-blog-title">Add a blog</h2>
+      <p>Enter a username (<code>alice</code>), a remote Orto blog (<code>alice@https://other.example</code> or URL), or a Freenet Base58 blog key.</p>
+      <label for="add-blog-input" class="hidden">Blog address</label>
+      <input type="text" id="add-blog-input" placeholder="scobru, alice@https://server, or Freenet key" autocomplete="off" spellcheck="false">
+      <div class="dlg-err" id="add-blog-err" role="alert"></div>
+      <div class="dlg-actions">
+        <button type="button" class="btn" id="add-blog-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="add-blog-submit">Open</button>
+      </div>
+    </form>
+  </dialog>
+
 <script src="/vendor/marked.min.js"></script>
 <script src="/vendor/purify.min.js"></script>
 <script>
+  const VISITED_KEY = 'orto_visited_blogs';
+
   function decodeB64u(str) {
     const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
     const bin = atob(str.replace(/-/g, '+').replace(/_/g, '/') + pad);
@@ -90,10 +501,19 @@
 
   // A post's hashtags: its Tags field plus every #tag in the text (outside code), lowercase, no duplicates. Same rule as the app.
   function postTags(p) {
-    const field = (Array.isArray(p.tags) ? p.tags : String(p.tags || '').split(',')).map(t => String(t).trim().replace(/^#+/, ''));
+    const field = (Array.isArray(p.tags) ? p.tags : String(p.tags || '').split(',')).map((t) => String(t).trim().replace(/^#+/, ''));
     const text = String(p.content || '').replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '').replace(/https?:\/\/\S+/g, '');
-    const inText = [...text.matchAll(/(?:^|[\s(])#(\p{L}[\p{L}\p{N}_\/-]*)/gu)].map(m => m[1].replace(/\/+$/, ''));
-    return [...new Set([...field, ...inText].map(t => t.toLowerCase()).filter(Boolean))];
+    const inText = [...text.matchAll(/(?:^|[\s(])#(\p{L}[\p{L}\p{N}_\/-]*)/gu)].map((m) => m[1].replace(/\/+$/, ''));
+    return [...new Set([...field, ...inText].map((t) => t.toLowerCase()).filter(Boolean))];
+  }
+
+  function safeHttpUrl(raw) {
+    try {
+      const u = new URL(raw, location.href);
+      return /^https?:$/i.test(u.protocol) ? u.href : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   function renderMarkdown(el, md) {
@@ -105,95 +525,475 @@
       el.replaceChildren(DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true }));
     } else {
       el.textContent = md || '';
+      return;
     }
+    el.querySelectorAll('a').forEach((a) => {
+      const safe = safeHttpUrl(a.getAttribute('href') || '');
+      if (!safe) { a.removeAttribute('href'); return; }
+      a.href = safe;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+    });
+    el.querySelectorAll('img').forEach((img) => {
+      img.referrerPolicy = 'no-referrer';
+      img.loading = 'lazy';
+    });
   }
 
-  // Support #fblog=<payload> hash for serverless Freenet view
+  // Legacy #fblog=<b64u> single-post reader
   if (/^#fblog=/.test(location.hash)) {
+    document.body.classList.add('legacy-fblog');
+    const body = document.getElementById('reader-body');
     try {
-      const raw = location.hash.slice(7);
-      const p = JSON.parse(decodeB64u(raw));
+      const p = JSON.parse(decodeB64u(location.hash.slice(7)));
       const author = p.authorAlias || p.author || 'Author';
-      document.getElementById('who').textContent = author + "'s Blog";
       document.title = (p.title || 'Untitled') + ' · ' + author;
-      document.getElementById('rss').parentElement.style.display = 'none';
-      const root = document.getElementById('posts');
-      root.textContent = '';
-      const el = document.createElement('article');
-      const h = document.createElement('h1'); h.textContent = p.title || 'Untitled';
-      const d = document.createElement('small'); d.textContent = p.createdAt ? new Date(p.createdAt).toLocaleDateString() : '';
-      const tags = document.createElement('div'); tags.className = 'tags';
-      for (const t of postTags(p)) { const s = document.createElement('a'); s.textContent = '#' + t; tags.append(s); }
-      const body = document.createElement('div');
-      body.style.marginTop = '1rem';
-      renderMarkdown(body, p.content || '');
-      el.append(h, d, tags, body);
-      root.append(el);
-    } catch (e) {
-      document.getElementById('posts').textContent = 'Cannot open this post.';
+      body.textContent = '';
+      const article = document.createElement('article');
+      const h = document.createElement('h1');
+      h.textContent = p.title || 'Untitled';
+      const meta = document.createElement('div');
+      meta.className = 'article-meta';
+      const who = document.createElement('strong');
+      who.textContent = author;
+      meta.append(who);
+      if (p.createdAt) {
+        const d = document.createElement('small');
+        d.textContent = ' · ' + new Date(p.createdAt).toLocaleDateString();
+        meta.append(d);
+      }
+      for (const t of postTags(p)) {
+        const tag = document.createElement('span');
+        tag.className = 'tag-pill';
+        tag.textContent = '#' + t;
+        meta.append(tag);
+      }
+      const content = document.createElement('div');
+      content.className = 'article-content';
+      renderMarkdown(content, p.content || '');
+      article.append(h, meta, content);
+      body.append(article);
+    } catch (_) {
+      body.textContent = 'Cannot open this post.';
     }
   } else {
-    // /blog/<username> or ?user=<name>: index of public posts; ?post=<id>: one post
-    const params = new URLSearchParams(location.search);
-    let name = '';
-    try { name = decodeURIComponent(params.get('user') || location.pathname.split('/')[2] || ''); } catch (_) {}
-    const only = params.get('post');
-    const tag = (params.get('tag') || '').toLowerCase();
-    if (name) {
-      document.getElementById('who').textContent = name;
-      document.title = name + ' · Blog';
-      document.getElementById('rss').href = '/blog/' + encodeURIComponent(name) + '/feed.xml';
-      document.getElementById('feed').href = '/blog/' + encodeURIComponent(name) + '/feed.xml';
-      document.getElementById('feed').title = name;
-      document.getElementById('who').href = '/blog/' + encodeURIComponent(name);
-    }
-    const userQ = params.get('user') ? 'user=' + encodeURIComponent(params.get('user')) + '&' : '';
-    const link = (p) => '?' + userQ + 'post=' + encodeURIComponent(p.id || p.soul);
-    const a = (href, text) => { const el = document.createElement('a'); el.href = href; el.textContent = text; return el; };
-    const date = (p) => { const d = document.createElement('small'); d.textContent = new Date(p.createdAt).toLocaleDateString(); return d; };
-    const home = '/blog/' + encodeURIComponent(name) + (userQ ? '?' + userQ.slice(0, -1) : '');
-    const tagLinks = (p) => {
-      const box = document.createElement('div'); box.className = 'tags';
-      for (const t of postTags(p)) { const el = a('?' + userQ + 'tag=' + encodeURIComponent(t), '#' + t); if (t === tag) el.className = 'on'; box.append(el); }
-      return box;
-    };
-    fetch('/api/u/' + encodeURIComponent(name) + '/posts').then(r => r.ok ? r.json() : Promise.reject()).then(list => {
-      const posts = list.filter(p => !p.deleted).sort((a, b) => b.createdAt - a.createdAt);
-      const root = document.getElementById('posts');
-      root.textContent = posts.length ? '' : 'No posts.';
-      if (!only) {
-        const shown = tag ? posts.filter(p => postTags(p).includes(tag)) : posts;
-        if (tag) {
-          const head = document.createElement('p');
-          head.append('Posts tagged ', Object.assign(document.createElement('strong'), { textContent: '#' + tag }), ' · ', a(home, 'All posts'));
-          root.append(head);
-          document.title = '#' + tag + ' · ' + name;
+    (async () => {
+      const basePrefix = (/\/v\d+\/contract\/web\/[^/]+\//.exec(location.pathname)?.[0] || '/');
+      if (basePrefix !== '/') document.getElementById('open-orto-link').href = basePrefix;
+      const { parseBlogTarget, fetchPublicBlog } = await import(basePrefix + 'orto.js');
+
+      const loadVisited = () => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem(VISITED_KEY) || '[]');
+          return Array.isArray(parsed) ? parsed.filter((x) => x && x.id && x.kind) : [];
+        } catch (_) { return []; }
+      };
+      const saveVisited = (list) => {
+        try { localStorage.setItem(VISITED_KEY, JSON.stringify(list.slice(0, 50))); } catch (_) {}
+      };
+
+      const targetFromEntry = (entry) => ({
+        id: entry.id,
+        kind: entry.kind,
+        ...(entry.kind === 'freenet' ? { key: entry.key, pubHex: entry.pubHex } : { user: entry.user, server: entry.server || '' })
+      });
+      const entryHandle = (entry) => {
+        if (entry.kind === 'freenet') return (entry.key || '').slice(0, 10);
+        let host = '';
+        try { if (entry.server) host = new URL(entry.server).host; } catch (_) {}
+        return host && entry.server !== location.origin ? `@${entry.user}@${host}` : `@${entry.user}`;
+      };
+      const entryLabel = (entry) => entry.label || (entry.kind === 'freenet' ? entryHandle(entry) : entry.user);
+      const permalink = (entry, postId = null) => {
+        if (entry.kind === 'freenet') {
+          return `${location.origin}${basePrefix}#blog=${encodeURIComponent(entry.key)}${postId ? '/' + encodeURIComponent(postId) : ''}`;
         }
-        const ul = document.createElement('ul'); ul.id = 'index';
-        for (const p of shown) {
-          const li = document.createElement('li');
-          const ex = document.createElement('p'); ex.textContent = (p.content || '').replace(/[#*_>`\[\]()!-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 160);
-          li.append(a(link(p), p.title || 'Untitled'), document.createElement('br'), date(p), tagLinks(p), ex); ul.append(li);
+        if (!entry.server || entry.server === location.origin) {
+          return `${location.origin}/blog/${encodeURIComponent(entry.user)}${postId ? '?post=' + encodeURIComponent(postId) : ''}`;
         }
-        if (shown.length) root.append(ul);
-        else if (tag) root.append('No posts with this tag.');
-        return;
+        return `${location.origin}/blog?blog=${encodeURIComponent(entry.server + '/blog/' + entry.user + (postId ? '?post=' + postId : ''))}`;
+      };
+
+      let visited = loadVisited();
+      let activeId = null;
+      let activeData = null;
+      let activeTag = null;
+      let selectedPostId = null;
+      let loadSeq = 0;
+
+      const visitedListEl = document.getElementById('visited-list');
+      const activeBlogTitleEl = document.getElementById('active-blog-title');
+      const rssLinkEl = document.getElementById('rss-link');
+      const feedHeadEl = document.getElementById('feed');
+      const tagBarEl = document.getElementById('tag-bar');
+      const postListEl = document.getElementById('post-list');
+      const postsEmptyEl = document.getElementById('posts-empty');
+      const readerMetaEl = document.getElementById('reader-meta');
+      const openOrigEl = document.getElementById('open-orig-link');
+      const copyLinkBtn = document.getElementById('copy-link-btn');
+      const readerBodyEl = document.getElementById('reader-body');
+      const dialog = document.getElementById('add-blog-dialog');
+      const addInput = document.getElementById('add-blog-input');
+      const addErr = document.getElementById('add-blog-err');
+
+      function upsertVisited(target, label = '') {
+        const entry = {
+          id: target.id,
+          kind: target.kind,
+          ...(target.kind === 'freenet' ? { key: target.key, pubHex: target.pubHex } : { user: target.user, server: target.server || '' }),
+          label: String(label || '').trim().slice(0, 80)
+        };
+        const idx = visited.findIndex((x) => x.id === entry.id);
+        if (idx >= 0) {
+          if (!entry.label) entry.label = visited[idx].label || '';
+          visited[idx] = entry;
+        } else {
+          visited.unshift(entry);
+        }
+        saveVisited(visited);
+        return entry;
       }
-      const i = posts.findIndex(p => (p.id || p.soul) === only);
-      if (i < 0) { root.textContent = 'Not found.'; return; }
-      const p = posts[i];
-      document.title = (p.title || 'Untitled') + ' · ' + name;
-      const el = document.createElement('article');
-      const h = document.createElement('h2'); h.textContent = p.title || 'Untitled';
-      const body = document.createElement('div');
-      renderMarkdown(body, p.content || '');
-      el.append(h, date(p), tagLinks(p), body);
-      const nav = document.createElement('nav');
-      nav.append(posts[i - 1] ? a(link(posts[i - 1]), '← ' + (posts[i - 1].title || 'Newer')) : document.createElement('span'),
-        a(home, 'All posts'),
-        posts[i + 1] ? a(link(posts[i + 1]), (posts[i + 1].title || 'Older') + ' →') : document.createElement('span'));
-      root.append(el, nav);
-    }).catch(() => { document.getElementById('posts').textContent = 'Not found.'; });
+
+      function renderVisited() {
+        visitedListEl.replaceChildren();
+        if (!visited.length) {
+          const li = document.createElement('li');
+          li.className = 'rail-empty';
+          li.textContent = 'No blogs yet.';
+          visitedListEl.append(li);
+          return;
+        }
+        for (const entry of visited) {
+          const li = document.createElement('li');
+          li.className = 'site-row' + (entry.id === activeId ? ' active' : '');
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'site-btn';
+          const title = document.createElement('strong');
+          title.textContent = entryLabel(entry);
+          const sub = document.createElement('small');
+          sub.textContent = entryHandle(entry);
+          btn.append(title, sub);
+          btn.addEventListener('click', () => {
+            activeTag = null;
+            selectedPostId = null;
+            selectBlog(targetFromEntry(entry), null, true);
+          });
+          const rm = document.createElement('button');
+          rm.type = 'button';
+          rm.className = 'site-rm';
+          rm.setAttribute('aria-label', 'Remove ' + entryLabel(entry));
+          rm.textContent = '×';
+          rm.addEventListener('click', (e) => {
+            e.stopPropagation();
+            visited = visited.filter((x) => x.id !== entry.id);
+            saveVisited(visited);
+            if (activeId === entry.id) {
+              activeId = null;
+              activeData = null;
+              if (visited.length) selectBlog(targetFromEntry(visited[0]), null, true);
+              else renderEmptyWelcome();
+            }
+            renderVisited();
+          });
+          li.append(btn, rm);
+          visitedListEl.append(li);
+        }
+      }
+
+      function renderEmptyWelcome() {
+        activeBlogTitleEl.textContent = 'Blogs';
+        rssLinkEl.classList.add('hidden');
+        tagBarEl.replaceChildren();
+        postListEl.replaceChildren();
+        postsEmptyEl.textContent = 'Pick a blog or add one.';
+        postsEmptyEl.classList.remove('hidden');
+        readerMetaEl.textContent = 'Public blog reader';
+        openOrigEl.classList.add('hidden');
+        copyLinkBtn.classList.add('hidden');
+        readerBodyEl.replaceChildren();
+        const wrap = document.createElement('div');
+        wrap.className = 'empty-welcome';
+        const h1 = document.createElement('h1');
+        h1.textContent = 'Orto Public Blogs';
+        const p = document.createElement('p');
+        p.textContent = 'Read public blogs on this server, on any other Orto server, or on Freenet.';
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-primary';
+        b.textContent = '+ Add Blog';
+        b.addEventListener('click', openAddDialog);
+        wrap.append(h1, p, b);
+        readerBodyEl.append(wrap);
+      }
+
+      function renderActiveBlog() {
+        if (!activeData) return;
+        const entry = visited.find((x) => x.id === activeId) || targetFromEntry(activeData.target);
+        activeBlogTitleEl.textContent = activeData.title || entryLabel(entry);
+
+        if (activeData.rssUrl) {
+          rssLinkEl.href = activeData.rssUrl;
+          rssLinkEl.textContent = 'RSS';
+          rssLinkEl.classList.remove('hidden');
+          feedHeadEl.href = activeData.rssUrl;
+          feedHeadEl.title = activeData.title || '';
+        } else {
+          rssLinkEl.classList.add('hidden');
+        }
+
+        const posts = activeData.posts || [];
+        const tagCounts = {};
+        for (const p of posts) for (const t of postTags(p)) tagCounts[t] = (tagCounts[t] || 0) + 1;
+        if (activeTag && !tagCounts[activeTag]) activeTag = null;
+
+        tagBarEl.replaceChildren();
+        const sortedTags = Object.keys(tagCounts).sort((a, b) => tagCounts[b] - tagCounts[a] || a.localeCompare(b));
+        for (const t of sortedTags) {
+          const tb = document.createElement('button');
+          tb.type = 'button';
+          tb.className = 'tag-pill' + (activeTag === t ? ' active' : '');
+          tb.textContent = `#${t} ${tagCounts[t]}`;
+          tb.addEventListener('click', () => {
+            activeTag = activeTag === t ? null : t;
+            renderActiveBlog();
+          });
+          tagBarEl.append(tb);
+        }
+
+        const shown = activeTag ? posts.filter((p) => postTags(p).includes(activeTag)) : posts;
+        if (!shown.some((p) => p.id === selectedPostId)) {
+          selectedPostId = shown[0]?.id || null;
+        }
+
+        postListEl.replaceChildren();
+        if (!shown.length) {
+          postsEmptyEl.textContent = activeTag ? 'No posts with this tag.' : 'No posts published yet.';
+          postsEmptyEl.classList.remove('hidden');
+        } else {
+          postsEmptyEl.classList.add('hidden');
+          for (const p of shown) {
+            const li = document.createElement('li');
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'post-btn' + (p.id === selectedPostId ? ' active' : '');
+            const st = document.createElement('strong');
+            st.textContent = p.title || 'Untitled';
+            const sm = document.createElement('small');
+            const tags = postTags(p).map((t) => '#' + t).join(' ');
+            const dateStr = p.createdAt ? new Date(p.createdAt).toLocaleDateString() : '';
+            sm.textContent = [dateStr, tags].filter(Boolean).join(' · ');
+            btn.append(st, sm);
+            btn.addEventListener('click', () => {
+              selectedPostId = p.id;
+              try {
+                history.replaceState(null, '', permalink(entry, p.id));
+              } catch (_) {}
+              renderActiveBlog();
+              if (window.innerWidth <= 860) readerBodyEl.scrollIntoView({ behavior: 'smooth' });
+            });
+            li.append(btn);
+            postListEl.append(li);
+          }
+        }
+
+        const idx = shown.findIndex((p) => p.id === selectedPostId);
+        const cur = idx >= 0 ? shown[idx] : null;
+        readerMetaEl.textContent = `${activeData.title || entryLabel(entry)} · ${activeData.handle || entryHandle(entry)}`;
+
+        if (activeData.publicUrl && entry.server && entry.server !== location.origin) {
+          openOrigEl.href = activeData.publicUrl + (cur ? '?post=' + encodeURIComponent(cur.id) : '');
+          openOrigEl.classList.remove('hidden');
+        } else {
+          openOrigEl.classList.add('hidden');
+        }
+
+        copyLinkBtn.classList.remove('hidden');
+        copyLinkBtn.textContent = 'Copy link';
+        copyLinkBtn.onclick = async () => {
+          const shareUrl = permalink(entry, cur?.id || null);
+          try {
+            await navigator.clipboard.writeText(shareUrl);
+            copyLinkBtn.textContent = 'Copied!';
+            setTimeout(() => { copyLinkBtn.textContent = 'Copy link'; }, 1600);
+          } catch (_) {
+            prompt('Copy link:', shareUrl);
+          }
+        };
+
+        readerBodyEl.replaceChildren();
+        if (!cur) {
+          document.title = (activeData.title || entryLabel(entry)) + ' · Blog';
+          const wrap = document.createElement('div');
+          wrap.className = 'empty-welcome';
+          const h1 = document.createElement('h1');
+          h1.textContent = activeData.title || entryLabel(entry);
+          const p = document.createElement('p');
+          p.textContent = activeData.found === false ? 'No blog contract published for this key yet.' : 'No posts published yet.';
+          wrap.append(h1, p);
+          readerBodyEl.append(wrap);
+          return;
+        }
+
+        document.title = (cur.title || 'Untitled') + ' · ' + (activeData.title || entryLabel(entry));
+        const article = document.createElement('article');
+        const h1 = document.createElement('h1');
+        h1.textContent = cur.title || 'Untitled';
+        const meta = document.createElement('div');
+        meta.className = 'article-meta';
+        if (cur.createdAt) {
+          const dt = document.createElement('time');
+          dt.textContent = new Date(cur.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+          meta.append(dt);
+        }
+        for (const t of postTags(cur)) {
+          const tb = document.createElement('button');
+          tb.type = 'button';
+          tb.className = 'tag-pill' + (activeTag === t ? ' active' : '');
+          tb.textContent = '#' + t;
+          tb.addEventListener('click', () => {
+            activeTag = activeTag === t ? null : t;
+            renderActiveBlog();
+          });
+          meta.append(tb);
+        }
+        const content = document.createElement('div');
+        content.className = 'article-content';
+        renderMarkdown(content, cur.content || '');
+        article.append(h1, meta, content);
+
+        if (shown.length > 1) {
+          const nav = document.createElement('nav');
+          nav.className = 'article-nav';
+          nav.setAttribute('aria-label', 'Post navigation');
+          if (shown[idx - 1]) {
+            const prev = document.createElement('button');
+            prev.type = 'button';
+            prev.textContent = '← ' + (shown[idx - 1].title || 'Newer');
+            prev.addEventListener('click', () => { selectedPostId = shown[idx - 1].id; renderActiveBlog(); });
+            nav.append(prev);
+          } else nav.append(document.createElement('span'));
+          if (shown[idx + 1]) {
+            const next = document.createElement('button');
+            next.type = 'button';
+            next.textContent = (shown[idx + 1].title || 'Older') + ' →';
+            next.addEventListener('click', () => { selectedPostId = shown[idx + 1].id; renderActiveBlog(); });
+            nav.append(next);
+          } else nav.append(document.createElement('span'));
+          article.append(nav);
+        }
+        readerBodyEl.append(article);
+      }
+
+      async function selectBlog(target, postId = null, updateUrl = false) {
+        const seq = ++loadSeq;
+        activeId = target.id;
+        selectedPostId = postId || target.postId || null;
+        upsertVisited(target);
+        renderVisited();
+        activeBlogTitleEl.textContent = 'Loading…';
+        postsEmptyEl.textContent = 'Loading posts…';
+        postsEmptyEl.classList.remove('hidden');
+        postListEl.replaceChildren();
+        tagBarEl.replaceChildren();
+        readerBodyEl.textContent = 'Loading…';
+        try {
+          const data = await fetchPublicBlog(target, { server: location.origin });
+          if (seq !== loadSeq) return;
+          activeData = data;
+          const entry = upsertVisited(target, data.title);
+          renderVisited();
+          if (updateUrl) {
+            try { history.replaceState(null, '', permalink(entry, selectedPostId)); } catch (_) {}
+          }
+          renderActiveBlog();
+        } catch (err) {
+          if (seq !== loadSeq) return;
+          activeData = null;
+          activeBlogTitleEl.textContent = 'Unavailable';
+          postsEmptyEl.textContent = err.message || 'Could not load blog.';
+          postsEmptyEl.classList.remove('hidden');
+          readerBodyEl.textContent = err.message || 'Could not load blog.';
+        }
+      }
+
+      function openAddDialog() {
+        addErr.textContent = '';
+        addInput.value = '';
+        dialog.showModal();
+        addInput.focus();
+      }
+      document.getElementById('add-blog-btn').addEventListener('click', openAddDialog);
+      document.getElementById('welcome-add-btn').addEventListener('click', openAddDialog);
+      document.getElementById('add-blog-cancel').addEventListener('click', () => dialog.close());
+      dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
+      document.getElementById('add-blog-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        addErr.textContent = '';
+        let target;
+        try {
+          target = parseBlogTarget(addInput.value, { defaultServer: location.origin });
+        } catch (err) {
+          addErr.textContent = err.message;
+          return;
+        }
+        const btn = document.getElementById('add-blog-submit');
+        btn.disabled = true;
+        btn.textContent = 'Loading…';
+        try {
+          const data = await fetchPublicBlog(target, { server: location.origin });
+          upsertVisited(target, data.title);
+          activeTag = null;
+          activeId = target.id;
+          activeData = data;
+          selectedPostId = target.postId || data.posts[0]?.id || null;
+          renderVisited();
+          try { history.replaceState(null, '', permalink(visited.find((x) => x.id === activeId) || target, selectedPostId)); } catch (_) {}
+          renderActiveBlog();
+          dialog.close();
+        } catch (err) {
+          addErr.textContent = err.message || 'Could not load blog.';
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Open';
+        }
+      });
+
+      // Resolve initial target from URL
+      const params = new URLSearchParams(location.search);
+      const hashBlog = /(?:^|[#&])\/?blog=([^&]+)/i.exec(location.hash || '');
+      const rawParam = params.get('blog') || (hashBlog ? '#blog=' + hashBlog[1] : '');
+      const pathParts = location.pathname.split('/');
+      const pathUser = pathParts[1] === 'blog' && pathParts[2] ? decodeURIComponent(pathParts[2]) : '';
+      const userParam = params.get('user') || pathUser;
+      const postParam = params.get('post') || null;
+      const tagParam = (params.get('tag') || '').toLowerCase();
+      if (tagParam) activeTag = tagParam;
+
+      if (rawParam) {
+        try {
+          const target = parseBlogTarget(rawParam, { defaultServer: location.origin });
+          await selectBlog(target, postParam || target.postId, false);
+        } catch (_) {
+          renderVisited();
+          renderEmptyWelcome();
+        }
+      } else if (userParam) {
+        try {
+          const target = parseBlogTarget(userParam, { defaultServer: location.origin });
+          await selectBlog(target, postParam, false);
+        } catch (_) {
+          renderVisited();
+          renderEmptyWelcome();
+        }
+      } else if (visited.length) {
+        renderVisited();
+        await selectBlog(targetFromEntry(visited[0]), postParam, false);
+      } else {
+        renderVisited();
+        renderEmptyWelcome();
+      }
+    })();
   }
 </script>
 </body>

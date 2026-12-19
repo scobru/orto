@@ -2123,8 +2123,127 @@
       display: none !important;
     }
 
+    .blog-sites {
+      width: 220px;
+      flex-shrink: 0;
+      background: var(--bg-sidebar);
+      color: var(--text-sidebar);
+      border-right: 1px solid var(--border-sidebar);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .blog-sites-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .blog-sites-label {
+      padding: 8px 8px 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-sidebar);
+      opacity: 0.72;
+    }
+
+    .blog-site-row {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+    }
+
+    .blog-site-row:hover {
+      background: var(--bg-sidebar-hover);
+    }
+
+    .blog-site-row.active {
+      background: var(--bg-sidebar-active);
+      border-color: rgba(224, 113, 75, 0.5);
+    }
+
+    .blog-site-btn {
+      flex: 1;
+      min-width: 0;
+      text-align: left;
+      background: transparent;
+      border: 0;
+      color: inherit;
+      padding: 7px 8px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      font-family: inherit;
+    }
+
+    .blog-site-btn strong {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-sidebar-title);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .blog-site-btn small {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-sidebar);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .blog-site-rm {
+      background: transparent;
+      border: 0;
+      color: var(--text-sidebar);
+      cursor: pointer;
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      flex-shrink: 0;
+      font-size: 14px;
+      line-height: 1;
+    }
+
+    .blog-site-rm:hover {
+      background: rgba(255, 255, 255, 0.1);
+      color: #fff;
+    }
+
+    .blog-sites-foot {
+      padding: 10px 10px 12px;
+      border-top: 1px solid var(--border-sidebar);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .blog-rail-btn {
+      width: 100%;
+      justify-content: center;
+      background: rgba(255, 255, 255, 0.06);
+      border-color: rgba(255, 255, 255, 0.14);
+      color: var(--text-sidebar-title);
+    }
+
+    .blog-rail-btn:hover {
+      border-color: var(--bear-red);
+      background: rgba(224, 113, 75, 0.16);
+    }
+
     .blog-list {
-      width: 300px;
+      width: 280px;
       flex-shrink: 0;
       border-right: 1px solid var(--border-color);
       overflow-y: auto;
@@ -2276,20 +2395,99 @@
       font-size: 14px;
     }
 
+    .public-blog-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 99999;
+      display: flex;
+      background: var(--bg-editor, #fff);
+      color: var(--text-primary, #1c1f24);
+      font-family: var(--font-sans, system-ui, sans-serif);
+    }
+
+    .public-blog-overlay .blog-reader {
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .pb-topbar {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      padding: 12px 24px;
+      background: var(--bg-editor);
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .pb-article-wrap {
+      max-width: 720px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 32px 28px 80px;
+    }
+
+    .pb-nav-footer {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 36px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border-color);
+      font-size: 14px;
+    }
+
     @media (max-width: 768px) {
-      .blog-pane {
+      .blog-pane,
+      .public-blog-overlay {
         flex-direction: column;
+        overflow-y: auto;
+      }
+
+      .blog-sites {
+        width: auto;
+        max-height: 28%;
+        border-right: 0;
+        border-bottom: 1px solid var(--border-sidebar);
+      }
+
+      .blog-sites-body {
+        flex-direction: row;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        align-items: center;
+      }
+
+      .blog-sites-label {
+        display: none;
+      }
+
+      .blog-site-row {
+        flex: 0 0 auto;
+        min-width: 136px;
+      }
+
+      .blog-sites-foot {
+        flex-direction: row;
       }
 
       .blog-list {
         width: auto;
-        max-height: 38%;
+        max-height: 36%;
         border-right: 0;
         border-bottom: 1px solid var(--border-color);
       }
 
       .blog-reader {
         padding: 18px;
+      }
+
+      .pb-article-wrap {
+        padding: 20px 16px 60px;
       }
     }
 
@@ -4295,6 +4493,7 @@
       </div>
       <p class="login-footer-desc" id="recover-row"><a href="#" onclick="recoverLogin();return false" style="color:inherit">Forgot password? Use your recovery key</a></p>
       <p class="login-footer-desc hidden" id="demo-row"><a href="#" onclick="demoLogin();return false" style="color:inherit"><i class="ti ti-sparkles"></i> Try the demo account</a></p>
+      <p class="login-footer-desc" id="public-blogs-row"><a href="#" onclick="openPublicBlogSection();return false" style="color:inherit"><i class="ti ti-writing"></i> Public Blogs</a></p>
       <p class="login-footer-desc" id="server-row"><a href="#" onclick="serverConfig();return false" style="color:inherit">Server</a></p>
       <p class="login-footer-desc" id="toggle-mode-row"><a href="#" id="toggle-mode-btn" style="color:var(--text-muted);font-size:11.5px;text-decoration:none;"></a></p>
       <p class="login-footer-desc">
@@ -4527,6 +4726,10 @@
             <i class="ti ti-lock"></i>
             <span>Lock</span>
           </button>
+          <button class="sidebar-btn" onclick="syncFreenet()" aria-label="Sync with Freenet" title="Sync with Freenet">
+            <i class="ti ti-sync"></i>
+            <span>Sync Freenet</span>
+          </button>
         </div>
       </div>
     </aside>
@@ -4669,11 +4872,18 @@
       <div class="cal-body" id="cal-body"></div>
     </section>
 
-    <!-- Blog pane: the user's public posts, with write support -->
+    <!-- Blog pane: your public blog + followed blogs (Delta-style 3-column layout) -->
     <section class="blog-pane" id="blog-pane">
+      <aside class="blog-sites" id="blog-sites" aria-label="Blogs">
+        <div class="blog-sites-body" id="blog-sites-list"></div>
+        <div class="blog-sites-foot">
+          <button type="button" class="cal-btn blog-rail-btn" onclick="blogFollowPrompt()"><i class="ti ti-plus"></i> Follow blog</button>
+          <button type="button" class="cal-btn blog-rail-btn hidden" id="blog-copy-key-btn" onclick="blogCopyMyKey()"><i class="ti ti-key"></i> Copy my blog key</button>
+        </div>
+      </aside>
       <div class="blog-list">
-        <div class="blog-list-head"><span style="display:flex;align-items:center;gap:6px"><button class="mobile-menu-btn" onclick="toggleSidebar()" title="Menu" aria-label="Menu"><i class="ti ti-menu-2"></i></button>Blog</span><span id="blog-header-links"><span id="blog-rss-wrap"><a id="blog-rss-link" target="_blank" rel="noopener" title="RSS feed of your public posts">RSS</a> · </span><a id="blog-open-link" target="_blank" rel="noopener">Open public page ↗</a></span></div>
-        <div style="display:flex;gap:8px;padding:8px 12px">
+        <div class="blog-list-head"><span style="display:flex;align-items:center;gap:6px;min-width:0"><button class="mobile-menu-btn" onclick="toggleSidebar()" title="Menu" aria-label="Menu"><i class="ti ti-menu-2"></i></button><span id="blog-list-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Blog</span></span><span id="blog-header-links" style="flex-shrink:0"><span id="blog-rss-wrap"><a id="blog-rss-link" target="_blank" rel="noopener" title="RSS feed">RSS</a> · </span><a id="blog-open-link" target="_blank" rel="noopener">Open public page ↗</a></span></div>
+        <div id="blog-list-actions" style="display:flex;gap:8px;padding:8px 12px;flex-wrap:wrap">
           <button class="cal-btn primary" onclick="blogEdit()"><i class="ti ti-plus"></i> New post</button>
           <button class="cal-btn" onclick="blogRename()" title="Name shown on your public blog"><i class="ti ti-pencil"></i> Blog name</button>
         </div>
@@ -5248,7 +5458,7 @@
 
   <!-- App logic: talks to the Orto server; all encryption happens here -->
   <script type="module">
-    import { Orto, DEFAULT_SERVER, normalizeServer, contactsToVcf, generatePassword, readShare, parseBookmarksHtml, bookmarksToHtml, bookmarkSoul } from './orto.js';
+    import { Orto, DEFAULT_SERVER, PUBLIC_BLOG_SALT, toBase58, fromBase58, parseBlogTarget, fetchPublicBlog, normalizeServer, contactsToVcf, generatePassword, readShare, parseBookmarksHtml, bookmarksToHtml, bookmarkSoul } from './orto.js';
     import { ml_kem768 } from './ml-kem768.js';
 
     // Freenet environment detection & core module state
@@ -5805,7 +6015,27 @@
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       return new TextDecoder().decode(bytes);
     }
-    function blogShareUrl(p) {
+    function blogHomeUrl(site = 'me') {
+      if (site === 'me') {
+        if (isFreenet || (os && os.mode === 'freenet')) {
+          if (os?.blogKey) return `${location.protocol}//${location.host}${location.pathname}#blog=${encodeURIComponent(os.blogKey)}`;
+          return `${location.protocol}//${location.host}${location.pathname}#blog`;
+        }
+        return `${serverUrl || location.origin}/blog/${encodeURIComponent(os?.username || pair?.pub || 'user')}`;
+      }
+      if (site.kind === 'freenet') {
+        return `${location.protocol}//${location.host}${location.pathname}#blog=${encodeURIComponent(site.key)}`;
+      }
+      return `${site.server || serverUrl || location.origin}/blog/${encodeURIComponent(site.user)}`;
+    }
+    function blogShareUrl(p, site = 'me') {
+      const fnKey = site === 'me' ? os?.blogKey : site?.key;
+      if (site !== 'me' && site?.kind === 'web') {
+        return `${site.server || serverUrl || location.origin}/blog/${encodeURIComponent(site.user)}?post=${encodeURIComponent(p.id)}`;
+      }
+      if (fnKey && (isFreenet || site?.kind === 'freenet' || (os && os.mode === 'freenet'))) {
+        return `${location.protocol}//${location.host}${location.pathname}#blog=${encodeURIComponent(fnKey)}/${encodeURIComponent(p.id)}`;
+      }
       if (isFreenet || (os && os.mode === 'freenet')) {
         const data = { id: p.id, title: p.title, content: p.content, tags: p.tags, author: p.authorAlias || os?.username || 'user', createdAt: p.createdAt };
         const payload = encodeB64u(JSON.stringify(data));
@@ -5813,12 +6043,435 @@
       }
       return `${serverUrl || location.origin}/blog/${encodeURIComponent(os?.username || 'user')}?post=${encodeURIComponent(p.id)}`;
     }
+    function sanitizeBlogHtml(el, md) {
+      if (window.marked) {
+        const html = window.marked.parse(md || '');
+        if ('setHTML' in Element.prototype) el.setHTML(html);
+        else if (window.DOMPurify) el.replaceChildren(DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true }));
+        else el.textContent = md || '';
+      } else {
+        el.textContent = md || '';
+      }
+      el.querySelectorAll('a').forEach((a) => {
+        const safe = safeHttpUrl(a.getAttribute('href') || '');
+        if (!safe) { a.removeAttribute('href'); return; }
+        a.href = safe;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+      });
+      el.querySelectorAll('img').forEach((img) => {
+        img.referrerPolicy = 'no-referrer';
+        img.loading = 'lazy';
+      });
+    }
+    const VISITED_BLOGS_KEY = 'orto_visited_blogs';
+    const loadVisitedBlogs = () => {
+      try {
+        const arr = JSON.parse(safeStore.getItem(VISITED_BLOGS_KEY) || '[]');
+        return Array.isArray(arr) ? arr.filter((x) => x && x.id && x.kind) : [];
+      } catch (_) { return []; }
+    };
+    const saveVisitedBlogs = (list) => {
+      try { safeStore.setItem(VISITED_BLOGS_KEY, JSON.stringify(list.slice(0, 50))); } catch (_) {}
+    };
+    const blogEntryHandle = (b) => {
+      if (!b) return '';
+      if (b.kind === 'freenet') return (b.key || '').slice(0, 10);
+      let host = '';
+      try { if (b.server) host = new URL(b.server).host; } catch (_) {}
+      const ownOrigin = serverUrl || location.origin;
+      return host && b.server !== ownOrigin ? `@${b.user}@${host}` : `@${b.user}`;
+    };
+    const blogEntryLabel = (b) => (b?.label || (b?.kind === 'freenet' ? blogEntryHandle(b) : b?.user || 'Blog'));
+
+    function openPublicBlogSection() {
+      if (!isFreenet && !currentModeIsFreenet) {
+        const base = serverUrl || location.origin;
+        if (base === location.origin) { location.href = '/blog'; return; }
+      }
+      openPublicBlogReader();
+    }
+    window.openPublicBlogSection = openPublicBlogSection;
+
+    let _pbState = null;
+    function openPublicBlogReader({ rawTarget = null, postId = null } = {}) {
+      document.querySelector('.public-blog-overlay')?.remove();
+      const ov = document.createElement('div');
+      ov.className = 'public-blog-overlay';
+      ov.innerHTML = `
+        <aside class="blog-sites" aria-label="Public blogs">
+          <div class="blog-sites-body" id="pb-sites"></div>
+          <div class="blog-sites-foot">
+            <button type="button" class="cal-btn blog-rail-btn" id="pb-add-btn"><i class="ti ti-plus"></i> Add Blog</button>
+            <button type="button" class="cal-btn blog-rail-btn" id="pb-close-btn"></button>
+          </div>
+        </aside>
+        <div class="blog-list">
+          <div class="blog-list-head">
+            <span id="pb-list-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Public Blogs</span>
+            <span id="pb-list-links" style="flex-shrink:0"></span>
+          </div>
+          <div id="pb-list-actions" style="display:flex;gap:8px;padding:8px 12px;flex-wrap:wrap"></div>
+          <div id="pb-tag-bar" class="blog-tags"></div>
+          <div id="pb-items"></div>
+        </div>
+        <main class="blog-reader">
+          <div class="pb-topbar">
+            <span id="pb-bar-meta" style="font-size:13px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Public blog reader</span>
+            <div style="display:flex;gap:8px;flex-shrink:0">
+              <button type="button" class="cal-btn hidden" id="pb-follow-btn"></button>
+              <button type="button" class="cal-btn hidden" id="pb-copy-btn"><i class="ti ti-share"></i> Copy link</button>
+              <button type="button" class="cal-btn primary" id="pb-close-top"><i class="ti ti-x"></i> Close</button>
+            </div>
+          </div>
+          <div class="pb-article-wrap" id="pb-article"></div>
+        </main>
+      `;
+      document.body.appendChild(ov);
+
+      const st = { visited: loadVisitedBlogs(), active: null, data: null, tag: null, postId: postId || null, seq: 0 };
+      _pbState = st;
+
+      const closeOverlay = () => {
+        ov.remove();
+        _pbState = null;
+        if (/[#&]\/?blog(?:=|&|$)/.test(location.hash)) {
+          const cleanHash = location.hash.replace(/(?:^|[#&])\/?blog(?:=[^&]*)?/, '').replace(/^&/, '#');
+          history.replaceState(null, '', location.pathname + location.search + (cleanHash && cleanHash !== '#' ? cleanHash : ''));
+        }
+      };
+      const closeLabel = isAuthenticated ? 'Back to Orto' : 'Sign in to Orto';
+      ov.querySelector('#pb-close-btn').textContent = closeLabel;
+      ov.querySelector('#pb-close-btn').onclick = closeOverlay;
+      ov.querySelector('#pb-close-top').onclick = closeOverlay;
+
+      const mySite = () => {
+        if (os && !os._space) {
+          if (isFreenet || os.mode === 'freenet') {
+            if (os.blogKey) return { id: 'fn:' + os.blogPubHex, kind: 'freenet', key: os.blogKey, pubHex: os.blogPubHex, label: blogName().startsWith('fn_') ? 'My Blog' : blogName(), mine: true };
+          } else {
+            return { id: 'web:' + (serverUrl || location.origin) + ':' + os.username, kind: 'web', user: os.username, server: serverUrl || location.origin, label: blogName(), mine: true };
+          }
+        }
+        if (isFreenet) {
+          const persona = safeStore.getItem('orto_freenet_persona');
+          if (persona) {
+            try {
+              const target = parseBlogTarget(persona);
+              return { ...target, label: 'My Blog', mine: true };
+            } catch (_) {}
+          }
+        }
+        return null;
+      };
+
+      const upsertVisited = (entry, label = '') => {
+        const clean = {
+          id: entry.id,
+          kind: entry.kind,
+          ...(entry.kind === 'freenet' ? { key: entry.key, pubHex: entry.pubHex } : { user: entry.user, server: entry.server || '' }),
+          label: String(label || entry.label || '').trim().slice(0, 80)
+        };
+        const idx = st.visited.findIndex((x) => x.id === clean.id);
+        if (idx >= 0) {
+          if (!clean.label) clean.label = st.visited[idx].label || '';
+          st.visited[idx] = clean;
+        } else {
+          st.visited.unshift(clean);
+        }
+        saveVisitedBlogs(st.visited);
+      };
+
+      const renderSites = () => {
+        const box = ov.querySelector('#pb-sites');
+        box.replaceChildren();
+        const addSection = (title, items, removable) => {
+          if (!items.length) return;
+          const lbl = document.createElement('div');
+          lbl.className = 'blog-sites-label';
+          lbl.textContent = title;
+          box.append(lbl);
+          for (const item of items) {
+            const row = document.createElement('div');
+            row.className = 'blog-site-row' + (st.active?.id === item.id ? ' active' : '');
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'blog-site-btn';
+            const strong = document.createElement('strong');
+            strong.textContent = blogEntryLabel(item);
+            const sm = document.createElement('small');
+            sm.textContent = blogEntryHandle(item);
+            btn.append(strong, sm);
+            btn.onclick = () => selectSite(item, null);
+            row.append(btn);
+            if (removable) {
+              const rm = document.createElement('button');
+              rm.type = 'button';
+              rm.className = 'blog-site-rm';
+              rm.setAttribute('aria-label', 'Remove ' + blogEntryLabel(item));
+              rm.textContent = '×';
+              rm.onclick = (e) => {
+                e.stopPropagation();
+                st.visited = st.visited.filter((x) => x.id !== item.id);
+                saveVisitedBlogs(st.visited);
+                renderSites();
+              };
+              row.append(rm);
+            }
+            box.append(row);
+          }
+        };
+        const mine = mySite();
+        if (mine) addSection('My Blog', [mine], false);
+        if (isAuthenticated && !os?._space && blogFollowed.length) addSection('Following', blogFollowed, false);
+        const vis = st.visited.filter((x) => (!mine || x.id !== mine.id) && !blogFollowed.some((f) => f.id === x.id));
+        addSection('Visited', vis, true);
+        if (!mine && !blogFollowed.length && !vis.length) {
+          const emp = document.createElement('div');
+          emp.className = 'blog-empty';
+          emp.style.padding = '16px 8px';
+          emp.textContent = 'Add a blog key or address to start reading.';
+          box.append(emp);
+        }
+      };
+
+      const renderBlogContent = () => {
+        const titleEl = ov.querySelector('#pb-list-title');
+        const linksEl = ov.querySelector('#pb-list-links');
+        const tagBar = ov.querySelector('#pb-tag-bar');
+        const itemsEl = ov.querySelector('#pb-items');
+        const metaEl = ov.querySelector('#pb-bar-meta');
+        const copyBtn = ov.querySelector('#pb-copy-btn');
+        const followBtn = ov.querySelector('#pb-follow-btn');
+        const artEl = ov.querySelector('#pb-article');
+        const actsEl = ov.querySelector('#pb-list-actions');
+        actsEl.replaceChildren();
+        linksEl.replaceChildren();
+
+        if (!st.data) {
+          titleEl.textContent = 'Public Blogs';
+          tagBar.replaceChildren();
+          itemsEl.innerHTML = '<div class="blog-empty">Select a blog or click Add Blog.</div>';
+          followBtn.classList.add('hidden');
+          copyBtn.classList.add('hidden');
+          artEl.innerHTML = '<div class="blog-empty" style="margin-top:40px"><h1>Orto Public Blogs</h1><p>Browse any Orto blog on Freenet or the Web without signing in.</p></div>';
+          return;
+        }
+        const entry = st.active;
+        const d = st.data;
+        titleEl.textContent = d.title || blogEntryLabel(entry);
+        if (d.rssUrl) {
+          const rss = document.createElement('a');
+          rss.href = d.rssUrl;
+          rss.target = '_blank';
+          rss.rel = 'noopener noreferrer';
+          rss.textContent = 'RSS';
+          linksEl.append(rss);
+        }
+        const refBtn = document.createElement('button');
+        refBtn.type = 'button';
+        refBtn.className = 'cal-btn';
+        refBtn.innerHTML = '<i class="ti ti-refresh"></i> Refresh';
+        refBtn.onclick = () => selectSite(entry, st.postId);
+        actsEl.append(refBtn);
+
+        const mine = mySite();
+        if (isAuthenticated && !os?._space && (!mine || entry.id !== mine.id)) {
+          const isFol = blogFollowed.some((x) => x.id === entry.id);
+          followBtn.classList.remove('hidden');
+          followBtn.innerHTML = isFol ? '<i class="ti ti-check"></i> Following' : '<i class="ti ti-plus"></i> Follow in Orto';
+          followBtn.onclick = async () => {
+            try {
+              if (isFol) {
+                await os.unfollowBlog(entry.id);
+                blogFollowed = blogFollowed.filter((x) => x.id !== entry.id);
+                showToast('Unfollowed blog');
+              } else {
+                const saved = await os.followBlog(entry, { label: d.title });
+                blogFollowed = [...blogFollowed.filter((x) => x.id !== saved.id), saved];
+                showToast('Followed blog');
+              }
+              if (blogMode) renderBlog();
+              renderSites();
+              renderBlogContent();
+            } catch (err) { showToast(err.message); }
+          };
+        } else {
+          followBtn.classList.add('hidden');
+        }
+
+        const posts = d.posts || [];
+        const counts = {};
+        for (const p of posts) for (const t of blogTags(p)) counts[t] = (counts[t] || 0) + 1;
+        if (st.tag && !counts[st.tag]) st.tag = null;
+        tagBar.replaceChildren();
+        for (const t of Object.keys(counts).sort((a, b) => counts[b] - counts[a] || a.localeCompare(b))) {
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = 'bear-tag-pill' + (st.tag === t ? ' active' : '');
+          pill.textContent = `#${t} ${counts[t]}`;
+          pill.onclick = () => { st.tag = st.tag === t ? null : t; renderBlogContent(); };
+          tagBar.append(pill);
+        }
+
+        const shown = st.tag ? posts.filter((p) => blogTags(p).includes(st.tag)) : posts;
+        if (!shown.some((p) => p.id === st.postId)) st.postId = shown[0]?.id || null;
+
+        itemsEl.replaceChildren();
+        if (!shown.length) {
+          const emp = document.createElement('div');
+          emp.className = 'blog-empty';
+          emp.textContent = st.tag ? 'No posts with this tag.' : 'No posts published yet.';
+          itemsEl.append(emp);
+        } else {
+          for (const p of shown) {
+            const div = document.createElement('div');
+            div.className = 'blog-item' + (p.id === st.postId ? ' active' : '');
+            const h4 = document.createElement('h4');
+            h4.textContent = p.title || 'Untitled';
+            const sm = document.createElement('small');
+            sm.textContent = p.createdAt ? new Date(p.createdAt).toLocaleDateString(navigator.language || 'en-US') : '';
+            const tw = document.createElement('div');
+            tw.className = 'blog-tags';
+            for (const t of blogTags(p)) {
+              const pill = document.createElement('span');
+              pill.className = 'bear-tag-pill';
+              pill.textContent = '#' + t;
+              tw.append(pill);
+            }
+            div.append(h4, sm, tw);
+            div.onclick = () => { st.postId = p.id; renderBlogContent(); };
+            itemsEl.append(div);
+          }
+        }
+
+        const idx = shown.findIndex((p) => p.id === st.postId);
+        const cur = idx >= 0 ? shown[idx] : null;
+        metaEl.textContent = `${d.title || blogEntryLabel(entry)} · ${d.handle || blogEntryHandle(entry)}`;
+        copyBtn.classList.remove('hidden');
+        copyBtn.onclick = async () => {
+          const url = cur ? blogShareUrl(cur, entry) : blogHomeUrl(entry);
+          try { await navigator.clipboard.writeText(url); showToast('Public link copied to clipboard'); }
+          catch (_) { prompt('Copy public link:', url); }
+        };
+
+        artEl.replaceChildren();
+        if (!cur) {
+          const emp = document.createElement('div');
+          emp.className = 'blog-empty';
+          emp.textContent = d.found === false ? 'No blog contract published for this key yet.' : 'No posts published yet.';
+          artEl.append(emp);
+          return;
+        }
+        const art = document.createElement('article');
+        art.className = 'markdown-rendered-view';
+        const h1 = document.createElement('h1');
+        h1.textContent = cur.title || 'Untitled';
+        const dm = document.createElement('div');
+        dm.style.cssText = 'color:var(--text-muted);font-size:13px;margin:-4px 0 16px;display:flex;flex-wrap:wrap;gap:6px;align-items:center';
+        if (cur.createdAt) {
+          const tm = document.createElement('span');
+          tm.textContent = new Date(cur.createdAt).toLocaleDateString(navigator.language || 'en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+          dm.append(tm);
+        }
+        for (const t of blogTags(cur)) {
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = 'bear-tag-pill' + (st.tag === t ? ' active' : '');
+          pill.textContent = '#' + t;
+          pill.onclick = () => { st.tag = st.tag === t ? null : t; renderBlogContent(); };
+          dm.append(pill);
+        }
+        const body = document.createElement('div');
+        sanitizeBlogHtml(body, cur.content || '');
+        art.append(h1, dm, body);
+
+        if (shown.length > 1) {
+          const nav = document.createElement('div');
+          nav.className = 'pb-nav-footer';
+          if (shown[idx - 1]) {
+            const prev = document.createElement('button');
+            prev.type = 'button';
+            prev.className = 'cal-btn';
+            prev.textContent = '← ' + (shown[idx - 1].title || 'Newer');
+            prev.onclick = () => { st.postId = shown[idx - 1].id; renderBlogContent(); };
+            nav.append(prev);
+          } else nav.append(document.createElement('span'));
+          if (shown[idx + 1]) {
+            const next = document.createElement('button');
+            next.type = 'button';
+            next.className = 'cal-btn';
+            next.textContent = (shown[idx + 1].title || 'Older') + ' →';
+            next.onclick = () => { st.postId = shown[idx + 1].id; renderBlogContent(); };
+            nav.append(next);
+          } else nav.append(document.createElement('span'));
+          art.append(nav);
+        }
+        artEl.append(art);
+      };
+
+      const selectSite = async (entry, wantedPost = null) => {
+        const seq = ++st.seq;
+        st.active = entry;
+        st.tag = null;
+        st.postId = wantedPost || entry.postId || null;
+        const mine = mySite();
+        if (!mine || entry.id !== mine.id) upsertVisited(entry);
+        renderSites();
+        ov.querySelector('#pb-items').innerHTML = '<div class="blog-empty">Loading…</div>';
+        ov.querySelector('#pb-article').textContent = 'Loading…';
+        try {
+          let data;
+          if (mine && entry.id === mine.id && os && !os._space) {
+            const posts = Object.values(blogPosts).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+            data = { target: entry, found: true, title: blogName().startsWith('fn_') ? 'My Blog' : blogName(), handle: blogEntryHandle(entry), posts, rssUrl: (isFreenet || os.mode === 'freenet') ? null : `${serverUrl || location.origin}/blog/${encodeURIComponent(os.username)}/feed.xml` };
+          } else {
+            data = await fetchPublicBlog(entry, { server: serverUrl || location.origin });
+          }
+          if (seq !== st.seq) return;
+          st.data = data;
+          if (!mine || entry.id !== mine.id) upsertVisited(entry, data.title);
+          renderSites();
+          renderBlogContent();
+        } catch (err) {
+          if (seq !== st.seq) return;
+          st.data = null;
+          ov.querySelector('#pb-items').innerHTML = `<div class="blog-empty">${escapeHtml(err.message || 'Could not load blog')}</div>`;
+          ov.querySelector('#pb-article').textContent = err.message || 'Could not load blog.';
+        }
+      };
+
+      ov.querySelector('#pb-add-btn').onclick = () => {
+        const raw = (prompt(isFreenet ? 'Freenet blog key (Base58) or https://server/blog/user URL:' : 'Blog address (username, user@https://server, URL, or Freenet key):') || '').trim();
+        if (!raw) return;
+        try {
+          const target = parseBlogTarget(raw, { defaultServer: isFreenet ? '' : (serverUrl || location.origin), preferFreenet: isFreenet });
+          selectSite(target, target.postId);
+        } catch (err) { showToast(err.message); }
+      };
+
+      renderSites();
+      if (rawTarget) {
+        try {
+          const target = parseBlogTarget(rawTarget, { defaultServer: isFreenet ? '' : (serverUrl || location.origin), preferFreenet: isFreenet });
+          selectSite(target, postId || target.postId);
+          return;
+        } catch (err) {
+          showToast(err.message);
+        }
+      }
+      const initial = mySite() || blogFollowed[0] || st.visited[0] || null;
+      if (initial) selectSite(initial, postId);
+      else renderBlogContent();
+    }
+    window.openPublicBlogReader = openPublicBlogReader;
+
     function showPublicBlogOverlay(p) {
       if (!p) return;
       document.querySelector('.public-blog-overlay')?.remove();
       const ov = document.createElement('div');
       ov.className = 'public-blog-overlay';
-      ov.style.cssText = 'position:fixed;inset:0;z-index:99999;overflow:auto;background:var(--bg-editor,#fff);color:var(--text-primary,#1c1f24);padding:32px 20px 80px;font:17px/1.65 var(--font-sans,system-ui,sans-serif)';
+      ov.style.cssText = 'position:fixed;inset:0;z-index:99999;display:block;overflow:auto;background:var(--bg-editor,#fff);color:var(--text-primary,#1c1f24);padding:32px 20px 80px;font:17px/1.65 var(--font-sans,system-ui,sans-serif)';
       const author = p.authorAlias || p.author || os?.username || 'user';
       const dateStr = p.createdAt ? new Date(p.createdAt).toLocaleDateString(navigator.language || 'en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : '';
       const tagChip = (t) => `<span style="margin-left:6px;background:var(--tag-bg,rgba(196,83,47,0.08));color:var(--tag-text,#c4532f);padding:2px 8px;border-radius:4px;font-size:0.8rem">#${escapeHtml(t)}</span>`;
@@ -5860,14 +6513,12 @@
               ${dateStr ? `<span>${escapeHtml(dateStr)}</span>` : ''}
               ${blogTags(p).map(tagChip).join('')}
             </div>
-            <div id="pb-content" class="markdown-rendered-view" style="font-size:1.1rem">
-              ${window.marked && window.DOMPurify ? DOMPurify.sanitize(window.marked.parse(p.content || '')) : escapeHtml(p.content || '').replace(/\n/g, '<br>')}
-            </div>
+            <div id="pb-content" class="markdown-rendered-view" style="font-size:1.1rem"></div>
           </article>
           ${otherHtml}
         </div>
       `;
-      ov.querySelectorAll('#pb-content a').forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+      sanitizeBlogHtml(ov.querySelector('#pb-content'), p.content || '');
 
       ov.querySelector('#pb-close').onclick = () => {
         ov.remove();
@@ -5888,8 +6539,19 @@
     }
     window.showPublicBlogOverlay = showPublicBlogOverlay;
 
-    // Freenet public blog post link (#fblog=<base64-json>): viewable by anyone with zero login
+    // Public blog routing (#blog=<key>[/<postId>], #blog, ?blog=<target>) + legacy #fblog=<base64-json>
+    function checkBlogRoute() {
+      const qBlog = new URLSearchParams(location.search).get('blog');
+      const hBlogMatch = location.hash.match(/(?:^|[#&])\/?blog(?:=([^&]*))?/);
+      if (qBlog || hBlogMatch) {
+        const rawTarget = qBlog || (hBlogMatch && hBlogMatch[1] ? '#blog=' + hBlogMatch[1] : null);
+        openPublicBlogReader({ rawTarget });
+        return true;
+      }
+      return false;
+    }
     function checkFblogHash() {
+      if (checkBlogRoute()) return;
       const fblogMatch = location.hash.match(/(?:^|[#&])\/?fblog=([^&]+)/);
       if (fblogMatch) {
         try {
@@ -5901,7 +6563,6 @@
         }
       }
     }
-    checkFblogHash();
     window.addEventListener('hashchange', checkFblogHash);
 
     // Freenet share link (#fshare=<ciphertext>~<key>): decrypted entirely in the browser, no login needed
@@ -6031,19 +6692,7 @@
       syncTimer = setTimeout(syncDone, 400);
     }
 
-    // Base58 helper for Freenet persona formatting (like FreeTunes / whoiam)
-    const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-    function toBase58(bytes) {
-      const d = [];
-      for (const byte of bytes) {
-        let carry = byte;
-        for (let i = 0; i < d.length; i++) { carry += d[i] << 8; d[i] = carry % 58; carry = (carry / 58) | 0; }
-        while (carry) { d.push(carry % 58); carry = (carry / 58) | 0; }
-      }
-      let out = "";
-      for (const byte of bytes) { if (byte) break; out += "1"; }
-      return out + d.reverse().map(x => B58[x]).join("");
-    }
+    // Base58 helpers imported from ./orto.js (toBase58 / fromBase58)
 
     const PKCS8_PREFIX = new Uint8Array([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]);
     async function ed25519KeyPair(secretHex) {
@@ -8443,6 +9092,8 @@ print("Welcome to Orto!")
         for (const k of Object.keys(map)) delete map[k];
       }
       Object.assign(radica, { me: null, people: {}, posts: [], following: [], busy: false, at: 0, err: '', sel: null, found: false });
+      if (blogFollowUnsub) { try { blogFollowUnsub(); } catch (_) {} blogFollowUnsub = null; }
+      blogFollowed = []; blogRemoteData = {}; blogActiveSite = 'me'; blogSelected = null; blogTag = null;
       feedBusy = false;
       if (typeof selectedProjectId !== 'undefined') selectedProjectId = null;
       secShown.clear();
@@ -8978,12 +9629,14 @@ print("Welcome to Orto!")
 
 
     // ═══════════════════════════════════════════════════════════════
-    // Blog — the user's public posts (read, publish, edit, delete).
-    // Posts are plaintext by design (published in the `posts` collection).
+    // Blog — your public posts + followed blogs (Delta-style 3-column view).
+    // Posts are plaintext by design (public `posts` collection / public blog contract on Freenet).
+    // Followed blogs are stored E2EE inside `feeds/_blogs`.
     // ═══════════════════════════════════════════════════════════════
     const blogPosts = {};
     window.__blogPosts = blogPosts;
     let blogMode = false, blogSelected = null, blogTag = null;
+    let blogActiveSite = 'me', blogFollowed = [], blogRemoteData = {}, blogFollowUnsub = null;
     // A post's hashtags: its Tags field plus every #tag written in the text (outside code), lowercase, no duplicates.
     function blogTags(p) {
       const field = (Array.isArray(p?.tags) ? p.tags : String(p?.tags || '').split(',')).map(t => String(t).trim().replace(/^#+/, ''));
@@ -8993,6 +9646,8 @@ print("Welcome to Orto!")
     }
     const blogTagPills = (tags) => tags.map(t => `<button type="button" class="bear-tag-pill${t === blogTag ? ' active' : ''}" data-tag="${escapeHtml(t)}" onclick="event.stopPropagation();blogFilterTag(this.dataset.tag)">#${escapeHtml(t)}</button>`).join('');
     function blogFilterTag(t) { blogTag = blogTag === t ? null : t; renderBlog(); }
+
+    const blogCurrentSiteObj = () => (blogActiveSite === 'me' ? null : (blogFollowed.find(b => b.id === blogActiveSite) || null));
 
     function loadBlog() {
       if (os._space) return; // spaces have no public blog
@@ -9004,6 +9659,85 @@ print("Welcome to Orto!")
         if (blogMode) renderBlog();
         scheduleLauncherRender();
       });
+      if (blogFollowUnsub) { try { blogFollowUnsub(); } catch (_) {} }
+      blogFollowUnsub = os.onFollowedBlogs((list) => {
+        blogFollowed = Array.isArray(list) ? list : [];
+        if (blogActiveSite !== 'me' && !blogFollowed.some(b => b.id === blogActiveSite)) {
+          blogActiveSite = 'me';
+          blogSelected = null;
+          blogTag = null;
+        }
+        if (blogMode) renderBlog();
+      });
+    }
+    async function blogLoadRemote(id, force = false) {
+      const site = blogFollowed.find(b => b.id === id);
+      if (!site) return;
+      const cached = blogRemoteData[id];
+      if (!force && cached && !cached.loading && Date.now() - (cached.at || 0) < 5 * 60e3) return;
+      const epoch = sessionEpoch;
+      blogRemoteData[id] = { ...(cached || {}), loading: true, err: '' };
+      if (blogMode && blogActiveSite === id) renderBlog();
+      try {
+        const data = await os.fetchBlog(site);
+        if (epoch !== sessionEpoch) return;
+        blogRemoteData[id] = { ...data, at: Date.now(), loading: false, err: '' };
+        if (data.title && data.title !== site.label) {
+          site.label = data.title;
+        }
+      } catch (e) {
+        if (epoch !== sessionEpoch) return;
+        blogRemoteData[id] = { at: Date.now(), loading: false, err: e.message || 'Could not load blog', posts: [] };
+      }
+      if (blogMode && blogActiveSite === id) renderBlog();
+    }
+    function blogSelectSite(id) {
+      blogActiveSite = id || 'me';
+      blogSelected = null;
+      blogTag = null;
+      if (blogActiveSite !== 'me') blogLoadRemote(blogActiveSite, false);
+      renderBlog();
+    }
+    async function blogFollowPrompt() {
+      const raw = (prompt(isFreenet ? 'Freenet blog key (Base58) or https://server/blog/user URL:' : 'Follow blog (username, user@https://server, URL, or Freenet key):') || '').trim();
+      if (!raw) return;
+      try {
+        const parsed = parseBlogTarget(raw, { defaultServer: isFreenet ? '' : (serverUrl || location.origin), preferFreenet: isFreenet });
+        let label = '';
+        try {
+          const data = await os.fetchBlog(parsed);
+          label = data.title || '';
+          blogRemoteData[parsed.id] = { ...data, at: Date.now(), loading: false, err: '' };
+        } catch (e) {
+          showToast('Saved (could not load right now: ' + e.message + ')');
+        }
+        const entry = await os.followBlog(parsed, { label });
+        blogFollowed = [...blogFollowed.filter(x => x.id !== entry.id), entry];
+        blogActiveSite = entry.id;
+        blogSelected = null;
+        blogTag = null;
+        renderBlog();
+        showToast('Following ' + blogEntryLabel(entry));
+      } catch (e) { showToast(e.message); }
+    }
+    async function blogUnfollow(id) {
+      const site = blogFollowed.find(b => b.id === id);
+      if (!site) return;
+      if (!confirm('Unfollow "' + blogEntryLabel(site) + '"?')) return;
+      try {
+        await os.unfollowBlog(id);
+        blogFollowed = blogFollowed.filter(b => b.id !== id);
+        delete blogRemoteData[id];
+        if (blogActiveSite === id) { blogActiveSite = 'me'; blogSelected = null; blogTag = null; }
+        renderBlog();
+        showToast('Unfollowed blog');
+      } catch (e) { showToast(e.message); }
+    }
+    async function blogCopyMyKey() {
+      const key = os?.blogKey;
+      if (!key) return showToast('Blog key not ready yet');
+      try { await navigator.clipboard.writeText(key); showToast('Blog key copied to clipboard'); }
+      catch (_) { prompt('Copy your Freenet blog key:', key); }
     }
     function openBlog() {
       closeAllViews();
@@ -9012,35 +9746,6 @@ print("Welcome to Orto!")
       document.body.classList.add('blog-mode');
       document.querySelectorAll('.sidebar-nav .nav-item').forEach(el => el.classList.remove('active'));
       document.getElementById('nav-blog').classList.add('active');
-      const rssWrap = document.getElementById('blog-rss-wrap');
-      const rssLink = document.getElementById('blog-rss-link');
-      const openLink = document.getElementById('blog-open-link');
-      const blogHeaderLinks = document.getElementById('blog-header-links');
-      if (blogHeaderLinks) blogHeaderLinks.style.display = '';
-
-      if (isFreenet || (os && os.mode === 'freenet')) {
-        if (rssWrap) rssWrap.style.display = 'none';
-        if (openLink) {
-          openLink.textContent = 'Public view ↗';
-          openLink.removeAttribute('href');
-          openLink.style.cursor = 'pointer';
-          openLink.onclick = (e) => {
-            e.preventDefault();
-            blogPublicView();
-          };
-        }
-      } else {
-        const encUser = encodeURIComponent(os?.username || pair?.pub || '');
-        if (rssWrap) rssWrap.style.display = '';
-        if (rssLink) {
-          rssLink.href = (serverUrl || location.origin) + '/blog/' + encUser + '/feed.xml';
-        }
-        if (openLink) {
-          openLink.textContent = 'Open public page ↗';
-          openLink.href = (serverUrl || location.origin) + '/blog/' + encUser;
-          openLink.onclick = null;
-        }
-      }
       if (window.innerWidth <= 768 && document.getElementById('sidebar').classList.contains('open')) toggleSidebar();
       renderBlog();
     }
@@ -9050,7 +9755,90 @@ print("Welcome to Orto!")
       document.getElementById('nav-blog').classList.remove('active');
     }
     function renderBlog() {
-      const all = Object.values(blogPosts).sort((a, b) => b.createdAt - a.createdAt);
+      const isFn = isFreenet || (os && os.mode === 'freenet');
+      const copyKeyBtn = document.getElementById('blog-copy-key-btn');
+      if (copyKeyBtn) copyKeyBtn.classList.toggle('hidden', !(isFn && os?.blogKey));
+
+      // Column 1: My Blog + Following rail
+      const sitesBox = document.getElementById('blog-sites-list');
+      if (sitesBox) {
+        const myLabel = isFn && blogName().startsWith('fn_') ? 'My Blog' : blogName();
+        const mySub = isFn ? (os?.blogKey ? os.blogKey.slice(0, 10) : 'Freenet') : ('@' + (os?.username || pair?.pub || ''));
+        const rowHtml = (id, label, sub, removable) => `
+          <div class="blog-site-row${blogActiveSite === id ? ' active' : ''}">
+            <button type="button" class="blog-site-btn" data-id="${escapeHtml(id)}" onclick="blogSelectSite(this.dataset.id)">
+              <strong>${escapeHtml(label)}</strong>
+              <small>${escapeHtml(sub)}</small>
+            </button>
+            ${removable ? `<button type="button" class="blog-site-rm" data-id="${escapeHtml(id)}" onclick="event.stopPropagation();blogUnfollow(this.dataset.id)" title="Unfollow" aria-label="Unfollow ${escapeHtml(label)}">×</button>` : ''}
+          </div>`;
+        sitesBox.innerHTML = `<div class="blog-sites-label">My Blog</div>`
+          + rowHtml('me', myLabel, mySub, false)
+          + `<div class="blog-sites-label">Following</div>`
+          + (blogFollowed.length
+            ? blogFollowed.map(b => rowHtml(b.id, blogEntryLabel(b), blogEntryHandle(b), true)).join('')
+            : '<div style="padding:6px 8px;font-size:11.5px;opacity:0.7">No followed blogs yet.</div>');
+      }
+
+      const site = blogCurrentSiteObj();
+      const remote = site ? (blogRemoteData[site.id] || null) : null;
+      const listTitle = document.getElementById('blog-list-title');
+      const rssWrap = document.getElementById('blog-rss-wrap');
+      const rssLink = document.getElementById('blog-rss-link');
+      const openLink = document.getElementById('blog-open-link');
+      const actions = document.getElementById('blog-list-actions');
+      const blogHeaderLinks = document.getElementById('blog-header-links');
+      if (blogHeaderLinks) blogHeaderLinks.style.display = '';
+
+      if (site) {
+        if (listTitle) listTitle.textContent = remote?.title || blogEntryLabel(site);
+        if (rssWrap) rssWrap.style.display = site.kind === 'web' ? '' : 'none';
+        if (rssLink && site.kind === 'web') rssLink.href = `${site.server || serverUrl || location.origin}/blog/${encodeURIComponent(site.user)}/feed.xml`;
+        if (openLink) {
+          if (site.kind === 'freenet') {
+            openLink.textContent = 'Public view ↗';
+            openLink.removeAttribute('href');
+            openLink.style.cursor = 'pointer';
+            openLink.onclick = (e) => { e.preventDefault(); openPublicBlogReader({ rawTarget: '#blog=' + site.key, postId: blogSelected }); };
+          } else {
+            openLink.textContent = 'Open public page ↗';
+            openLink.href = blogHomeUrl(site);
+            openLink.onclick = null;
+          }
+        }
+        if (actions) {
+          actions.innerHTML = `<button class="cal-btn" data-id="${escapeHtml(site.id)}" onclick="blogLoadRemote(this.dataset.id, true)"><i class="ti ti-refresh"></i> Refresh</button>
+            <button class="cal-btn" onclick="blogCopySiteLink()"><i class="ti ti-link"></i> Copy link</button>
+            <button class="cal-btn" data-id="${escapeHtml(site.id)}" onclick="blogUnfollow(this.dataset.id)"><i class="ti ti-user-minus"></i> Unfollow</button>`;
+        }
+      } else {
+        if (listTitle) listTitle.textContent = 'Blog';
+        if (isFn) {
+          if (rssWrap) rssWrap.style.display = 'none';
+          if (openLink) {
+            openLink.textContent = 'Public view ↗';
+            openLink.removeAttribute('href');
+            openLink.style.cursor = 'pointer';
+            openLink.onclick = (e) => { e.preventDefault(); blogPublicView(); };
+          }
+        } else {
+          const encUser = encodeURIComponent(os?.username || pair?.pub || '');
+          if (rssWrap) rssWrap.style.display = '';
+          if (rssLink) rssLink.href = (serverUrl || location.origin) + '/blog/' + encUser + '/feed.xml';
+          if (openLink) {
+            openLink.textContent = 'Open public page ↗';
+            openLink.href = (serverUrl || location.origin) + '/blog/' + encUser;
+            openLink.onclick = null;
+          }
+        }
+        if (actions) {
+          actions.innerHTML = `<button class="cal-btn primary" onclick="blogEdit()"><i class="ti ti-plus"></i> New post</button>
+            <button class="cal-btn" onclick="blogRename()" title="Name shown on your public blog"><i class="ti ti-pencil"></i> Blog name</button>`;
+        }
+      }
+
+      const sourcePosts = site ? (remote?.posts || []) : Object.values(blogPosts);
+      const all = [...sourcePosts].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       const counts = {};
       for (const p of all) for (const t of blogTags(p)) counts[t] = (counts[t] || 0) + 1;
       if (blogTag && !counts[blogTag]) blogTag = null;
@@ -9058,27 +9846,39 @@ print("Welcome to Orto!")
         .map(t => blogTagPills([t]).replace('</button>', ` ${counts[t]}</button>`)).join('');
       const posts = blogTag ? all.filter(p => blogTags(p).includes(blogTag)) : all;
       if (!posts.some(p => p.id === blogSelected)) blogSelected = posts[0] ? posts[0].id : null;
-      document.getElementById('blog-items').innerHTML = posts.length ? posts.map(p => `
-        <div class="blog-item ${p.id === blogSelected ? 'active' : ''}" data-id="${escapeHtml(p.id)}" onclick="blogSelect(this.dataset.id)">
-          <h4>${escapeHtml(p.title)}</h4><small>${p.createdAt ? new Date(p.createdAt).toLocaleDateString(navigator.language || 'en-US') : ''}</small>
-          <div class="blog-tags">${blogTagPills(blogTags(p))}</div>
-        </div>`).join('') : '<div class="blog-empty">No posts yet.<br>Use New post to publish one.</div>';
-      const cur = blogPosts[blogSelected];
-      document.getElementById('blog-reader').innerHTML = cur
-        ? `<div style="display:flex;gap:8px;justify-content:flex-end;padding:8px 16px">
-            <button class="cal-btn" data-id="${escapeHtml(cur.id)}" onclick="blogPublicView(this.dataset.id)"><i class="ti ti-external-link"></i> Public view</button>
-            <button class="cal-btn" data-id="${escapeHtml(cur.id)}" onclick="blogShareLink(this.dataset.id)"><i class="ti ti-share"></i> Public link</button>
-            <button class="cal-btn" data-id="${escapeHtml(cur.id)}" onclick="blogEdit(this.dataset.id)"><i class="ti ti-pencil"></i> Edit</button>
-            <button class="cal-btn" data-id="${escapeHtml(cur.id)}" onclick="blogDelete(this.dataset.id)"><i class="ti ti-trash"></i> Delete</button>
-          </div>
-          <article class="markdown-rendered-view">
-            <h1>${escapeHtml(cur.title)}</h1>
-            <div class="blog-tags" style="margin:-8px 0 18px">${blogTagPills(blogTags(cur))}</div>
-            ${window.marked && window.DOMPurify ? DOMPurify.sanitize(window.marked.parse(cur.content || '')) : escapeHtml(cur.content || '').replace(/\n/g, '<br>')}
-          </article>`
-        : '';
+
+      if (site && remote?.loading && !all.length) {
+        document.getElementById('blog-items').innerHTML = '<div class="blog-empty">Loading posts…</div>';
+      } else if (site && remote?.err && !all.length) {
+        document.getElementById('blog-items').innerHTML = `<div class="blog-empty">${escapeHtml(remote.err)}</div>`;
+      } else {
+        document.getElementById('blog-items').innerHTML = posts.length ? posts.map(p => `
+          <div class="blog-item ${p.id === blogSelected ? 'active' : ''}" data-id="${escapeHtml(p.id)}" onclick="blogSelect(this.dataset.id)">
+            <h4>${escapeHtml(p.title)}</h4><small>${p.createdAt ? new Date(p.createdAt).toLocaleDateString(navigator.language || 'en-US') : ''}</small>
+            <div class="blog-tags">${blogTagPills(blogTags(p))}</div>
+          </div>`).join('') : (site ? '<div class="blog-empty">No posts published yet.</div>' : '<div class="blog-empty">No posts yet.<br>Use New post to publish one.</div>');
+      }
+
+      const cur = posts.find(p => p.id === blogSelected) || null;
+      const reader = document.getElementById('blog-reader');
+      if (!cur) {
+        reader.innerHTML = site && remote?.loading ? '<div class="blog-empty">Loading…</div>' : '';
+        return;
+      }
+      reader.innerHTML = `<div style="display:flex;gap:8px;justify-content:flex-end;padding:8px 16px;flex-wrap:wrap">
+          <button class="cal-btn" data-id="${escapeHtml(cur.id)}" onclick="blogPublicView(this.dataset.id)"><i class="ti ti-external-link"></i> Public view</button>
+          <button class="cal-btn" data-id="${escapeHtml(cur.id)}" onclick="blogShareLink(this.dataset.id)"><i class="ti ti-share"></i> Public link</button>
+          ${site ? '' : `<button class="cal-btn" data-id="${escapeHtml(cur.id)}" onclick="blogEdit(this.dataset.id)"><i class="ti ti-pencil"></i> Edit</button>
+          <button class="cal-btn" data-id="${escapeHtml(cur.id)}" onclick="blogDelete(this.dataset.id)"><i class="ti ti-trash"></i> Delete</button>`}
+        </div>
+        <article class="markdown-rendered-view">
+          <h1>${escapeHtml(cur.title)}</h1>
+          <div class="blog-tags" style="margin:-8px 0 18px">${blogTagPills(blogTags(cur))}</div>
+          <div id="blog-reader-md"></div>
+        </article>`;
+      sanitizeBlogHtml(reader.querySelector('#blog-reader-md'), cur.content || '');
     }
-    const blogName = () => Object.values(blogPosts)[0]?.authorAlias || os.username;
+    const blogName = () => Object.values(blogPosts)[0]?.authorAlias || os?.username || 'Blog';
     async function blogRename() {
       const list = Object.values(blogPosts);
       if (!list.length) return showToast('Publish a post first');
@@ -9090,19 +9890,37 @@ print("Welcome to Orto!")
       } catch (e) { showToast(e.message); }
     }
     function blogSelect(id) { blogSelected = id; renderBlog(); }
+    async function blogCopySiteLink() {
+      const site = blogCurrentSiteObj() || 'me';
+      const url = blogHomeUrl(site);
+      try { await navigator.clipboard.writeText(url); showToast('Blog link copied to clipboard'); }
+      catch (_) { prompt('Copy blog link:', url); }
+    }
     function blogPublicView(id) {
+      const site = blogCurrentSiteObj();
+      if (site) {
+        if (site.kind === 'freenet') {
+          openPublicBlogReader({ rawTarget: '#blog=' + site.key, postId: id || blogSelected });
+        } else {
+          window.open(blogHomeUrl(site) + ((id || blogSelected) ? '?post=' + encodeURIComponent(id || blogSelected) : ''), '_blank', 'noopener');
+        }
+        return;
+      }
       const p = blogPosts[id || blogSelected] || Object.values(blogPosts)[0];
       if (!p) return showToast('No post published yet');
       if (isFreenet || (os && os.mode === 'freenet')) {
-        showPublicBlogOverlay(p);
+        if (os?.blogKey) openPublicBlogReader({ rawTarget: '#blog=' + os.blogKey, postId: p.id });
+        else showPublicBlogOverlay(p);
       } else {
         window.open(`${serverUrl || location.origin}/blog/${encodeURIComponent(os?.username || pair.pub)}?post=${encodeURIComponent(p.id)}`, '_blank', 'noopener');
       }
     }
     async function blogShareLink(id) {
-      const p = blogPosts[id || blogSelected] || Object.values(blogPosts)[0];
+      const site = blogCurrentSiteObj();
+      const source = site ? (blogRemoteData[site.id]?.posts || []) : Object.values(blogPosts);
+      const p = source.find(x => x.id === (id || blogSelected)) || source[0];
       if (!p) return showToast('No post selected');
-      const url = blogShareUrl(p);
+      const url = blogShareUrl(p, site || 'me');
       try {
         await navigator.clipboard.writeText(url);
         showToast('Public link copied to clipboard');
@@ -9126,7 +9944,7 @@ print("Welcome to Orto!")
       const ta = document.getElementById('blog-e-content'), pv = document.getElementById('blog-e-preview'), tg = document.getElementById('blog-e-toggle');
       tg.onclick = () => {
         const show = pv.hidden;
-        if (show) pv.innerHTML = window.marked && window.DOMPurify ? DOMPurify.sanitize(window.marked.parse(ta.value || '')) : escapeHtml(ta.value).replace(/\n/g, '<br>');
+        if (show) sanitizeBlogHtml(pv, ta.value || '');
         pv.hidden = !show; ta.hidden = show;
         tg.innerHTML = show ? '<i class="ti ti-pencil"></i> Write' : '<i class="ti ti-eye"></i> Preview';
       };
@@ -9136,7 +9954,7 @@ print("Welcome to Orto!")
         if (!v('title') || !v('content')) return showToast('Title and content are required');
         try {
           const r = await os.publishBlogPost({ title: v('title'), content: v('content'), tags: v('tags'), id: id || null, createdAt: p ? p.createdAt : Date.now(), authorAlias: blogName() });
-          blogSelected = r.id; blogTag = null; bg.remove(); showToast('Post published (public)');
+          blogActiveSite = 'me'; blogSelected = r.id; blogTag = null; bg.remove(); showToast('Post published (public)');
         } catch (e) { showToast(e.message); }
       };
       document.getElementById('blog-e-title').focus();
@@ -9145,7 +9963,7 @@ print("Welcome to Orto!")
       if (!confirm('Delete this post?')) return;
       try { await os.deleteBlogPost(id); delete blogPosts[id]; document.getElementById('count-blog').textContent = Object.keys(blogPosts).length; renderBlog(); showToast('Post deleted'); } catch (e) { showToast(e.message); }
     }
-    Object.assign(window, { openBlog, blogRename, blogSelect, blogEdit, blogDelete, blogPublicView, blogShareLink, blogFilterTag });
+    Object.assign(window, { openBlog, blogRename, blogSelect, blogSelectSite, blogLoadRemote, blogFollowPrompt, blogUnfollow, blogCopyMyKey, blogCopySiteLink, blogEdit, blogDelete, blogPublicView, blogShareLink, blogFilterTag });
 
 
     // ═══════════════════════════════════════════════════════════════
@@ -9688,12 +10506,7 @@ print("Welcome to Orto!")
     // ── Freenet: the Feeds tab shows the posts of the people you follow on Radica (RSS has nothing to read inside Freenet) ──
     // Read only: your following list and their posts come from each persona's public Radica feed contract.
     const radica = { me: null, people: {}, posts: [], busy: false, at: 0, err: '', sel: null };
-    function fromBase58(str) {
-      let n = 0n;
-      for (const c of str) { const i = B58.indexOf(c); if (i < 0) throw new Error('bad key'); n = n * 58n + BigInt(i); }
-      let h = n === 0n ? '' : n.toString(16); if (h.length % 2) h = '0' + h;
-      return '00'.repeat(str.length - str.replace(/^1+/, '').length) + h;
-    }
+    const b58ToHex = (str) => Array.from(fromBase58(str), (b) => b.toString(16).padStart(2, '0')).join('');
     function radicaOwner() {
       try { const d = JSON.parse(safeStore.getItem('orto_viso_session') || 'null'); if (/^[0-9a-f]{64}$/.test(d?.persona || '')) return d.persona; } catch (_) {}
       const k = safeStore.getItem('orto_radica_key');
@@ -9702,7 +10515,7 @@ print("Welcome to Orto!")
     function radicaSetKey() {
       const v = (document.getElementById('radica-key')?.value || '').trim();
       let hex = v.toLowerCase();
-      try { if (!/^[0-9a-f]{64}$/.test(hex)) hex = fromBase58(v); } catch (_) { hex = ''; }
+      try { if (!/^[0-9a-f]{64}$/.test(hex)) hex = b58ToHex(v); } catch (_) { hex = ''; }
       if (!/^[0-9a-f]{64}$/.test(hex)) return showToast('That is not a Radica public key');
       safeStore.setItem('orto_radica_key', hex);
       radicaRefresh(true);
@@ -10732,6 +11545,8 @@ ${codes}
       document.body.classList.toggle('in-space', !!currentSpace);
       closeAllViews();
       for (const m of [localNotes, projects, calEvents, blogPosts, bookmarks, contacts, secrets, feeds, feedData, tasks]) for (const k of Object.keys(m)) delete m[k];
+      if (blogFollowUnsub) { try { blogFollowUnsub(); } catch (_) {} blogFollowUnsub = null; }
+      blogFollowed = []; blogRemoteData = {}; blogActiveSite = 'me'; blogSelected = null; blogTag = null;
       attachCache.forEach((u) => { try { URL.revokeObjectURL(u); } catch (_) { } }); attachCache.clear(); mediaParams.clear();
       for (const c of [bmCache, notesCache, calCache, tasksCache, projectsCache]) c.reset();
       if (typeof selectedProjectId !== 'undefined') selectedProjectId = null;
@@ -12761,6 +13576,8 @@ ${codes}
       await window.restoreFromHash();
     }
 
+    checkFblogHash();
+
     if (urlParams.has('demo')) {
       safeStore.removeItem('orto_locked');
       demoReadyPromise.then(() => maybeAutoDemoLogin());
@@ -12827,6 +13644,18 @@ ${codes}
       document.getElementById('login-screen')?.classList.remove('hidden');
       renderLoginMode();
     }
+// Sync Orto server ↔ Freenet (the server uses the logged-in user, no key in the request)
+async function syncFreenet() {
+  if (!window.os) return alert('Log in first');
+  try {
+    const res = await fetch('/api/freenet-sync', { method: 'POST' });
+    const data = await res.json();
+    if (res.ok) alert('Freenet sync complete: ' + JSON.stringify(data));
+    else alert('Error syncing: ' + (data.error || res.statusText));
+  } catch (e) {
+    alert('Sync failed: ' + e.message);
+  }
+}
   </script>
 </body>
 

@@ -487,6 +487,10 @@ export function createServer(opts = {}) {
       throw new HttpError(405, 'Method not allowed');
     }
 
+    if (a === 'freenet-sync' && req.method === 'POST') {
+      return json(200, await server.freenetSync(u.name));
+    }
+
     if (a === 'keys') { // the user's ECDH key pair for shared spaces: public in clear, private sealed with their own key (created by the client at login)
       const me = q.userByName.get(u.name);
       if (req.method === 'GET') return json(200, { pub: me.pub || null, priv: me.priv || null });
@@ -637,7 +641,7 @@ export function createServer(opts = {}) {
       if (req.method === 'DELETE') {
         const now = Date.now();
         q.del.run(u.user_id, b, c);
-        if (b !== 'posts') q.putTombstone.run(u.user_id, b, c, now);
+        q.putTombstone.run(u.user_id, b, c, now);
         emit(u.user_id, { coll: b, soul: c, deleted: true });
         return json(200, { soul: c, deleted: true });
       }
@@ -837,7 +841,7 @@ ${posts.map((p) => {
 
   function serveStatic(req, res, url) {
     let rel = safeDecode(url.pathname);
-    if (rel.startsWith('/blog/')) rel = '/blog.html';
+    if (rel === '/blog' || rel.startsWith('/blog/')) rel = '/blog.html';
     else if (rel.startsWith('/s/')) rel = '/share.html';
     else if (rel === '/admin') rel = '/admin.html';
     else if (rel === '/about' || rel === '/about/') rel = '/about.html'; // the project landing page
@@ -970,6 +974,8 @@ ${posts.map((p) => {
     return { server: r.server, pulled, pushed };
   };
   server.dataDir = dataDir;
+
+  if (process.env.ORTO_FREENET_NODE && !process.env.FREENET_NODE_URL) process.env.FREENET_NODE_URL = process.env.ORTO_FREENET_NODE;
   return server;
 }
 
@@ -993,7 +999,7 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(file
           id = fs_.createIdentity(srv.dataDir, arg('--import'));
         }
         if (!id) throw new Error('No identity yet: use --new or --import <64 hex>');
-        console.log(JSON.stringify({ publicKey: id.pub, secretKey: process.argv.includes('--show-secret') ? id.secret : '(hidden: add --show-secret to print it, then back it up)' }, null, 2));
+        console.log(JSON.stringify({ publicKey: id.pub, blogKey: fs_.blogKey(id), secretKey: process.argv.includes('--show-secret') ? id.secret : '(hidden: add --show-secret to print it, then back it up)' }, null, 2));
       } else if (process.argv[2] === 'freenet-sync') {
         console.log(JSON.stringify(await srv.freenetSync(arg('--user')), null, 2));
       } else if (process.argv[2] === 'remote-login') { // remote-login <https://server> --user <name> [--otp <code>]; password: prompt or ORTO_PASS
