@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { createIdentity, loadIdentity, buildDelta, applyState, paramsHex } from './freenet-sync.js';
+import { createIdentity, loadIdentity, buildDelta, applyState, paramsHex, PUBLIC_BLOG_SALT, blogParamsHex, blogKey, buildBlogDelta, applyBlogState } from './freenet-sync.js';
 
 const mkdb = (withTombstones = true) => {
   const db = new DatabaseSync(':memory:');
@@ -68,4 +68,33 @@ test('applyState is last-write-wins, wraps for server SQLite, and handles tombst
   const td = buildDelta(db, createIdentity(dir()), 1, 2500);
   assert.equal(td.count, 1);
   assert.equal(JSON.parse(td.signed).records['vault:n2'].deleted, true);
+});
+
+test('public blog sync signs posts under blogParamsHex, merges posts & tombstones, keeps private buildDelta clean', () => {
+  const id = createIdentity(dir()), db = mkdb();
+  assert.equal(blogParamsHex(id), id.pub + PUBLIC_BLOG_SALT);
+  assert.ok(blogKey(id).length >= 32 && blogKey(id).length <= 45);
+  const postJson = JSON.stringify({ id: 'p1', title: 'Public Post', content: 'hi', tags: 'news', createdAt: 1200 });
+  db.prepare("INSERT INTO records VALUES (1,'posts','p1',?,1200),(1,'vault','n1','{\"data\":\"e1.priv\",\"encrypted\":true}',1300)").run(postJson);
+  // Private delta still ignores posts
+  assert.equal(buildDelta(db, id, 1, 0).count, 1);
+  // Public blog delta only contains posts:p1, signed with blogParamsHex(id)
+  const bd = buildBlogDelta(db, id, 1, 0);
+  assert.equal(bd.count, 1);
+  const rec = JSON.parse(bd.signed).records['posts:p1'];
+  assert.ok(rec);
+  const spki = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(id.pub, 'hex')]);
+  const pub = crypto.createPublicKey({ key: spki, format: 'der', type: 'spki' });
+  assert.ok(crypto.verify(null, Buffer.from(`orto1|${blogParamsHex(id)}|posts:p1|1200|false|${postJson}`), pub, Buffer.from(rec.sig, 'hex')));
+  // applyBlogState merges new posts & tombstones LWW, ignores private records
+  const applied = applyBlogState(db, 1, { records: {
+    'posts:p1': { data: '', updated_at: 2000, deleted: true },
+    'posts:p2': { data: JSON.stringify({ id: 'p2', title: 'Second', content: 'body' }), updated_at: 2100, deleted: false },
+    'vault:evil': { data: 'e1.x', updated_at: 9999, deleted: false }
+  } });
+  assert.equal(applied, 2);
+  assert.equal(db.prepare("SELECT data FROM records WHERE coll='posts' AND soul='p1'").get(), undefined);
+  assert.equal(db.prepare("SELECT updated_at FROM tombstones WHERE coll='posts' AND soul='p1'").get().updated_at, 2000);
+  assert.equal(JSON.parse(db.prepare("SELECT data FROM records WHERE coll='posts' AND soul='p2'").get().data).title, 'Second');
+  assert.equal(db.prepare("SELECT data FROM records WHERE coll='vault' AND soul='evil'").get(), undefined);
 });

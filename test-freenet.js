@@ -1,6 +1,6 @@
 // Test suite for Orto in Freenet native mode (mode: 'freenet')
 import assert from 'node:assert/strict';
-import { Orto } from './orto.js';
+import { Orto, fetchPublicBlog, fromBase58 } from './orto.js';
 
 const clients = [];
 const createClient = (opts = {}) => {
@@ -440,13 +440,21 @@ try {
   await settle();
   assert.equal((await devA.personal().readVaultNotes()).length, 0, 'deletion reached device A');
   assert.ok(liveA.some((e) => e.soul === noteFromA.soul && e.del), 'live personal() listener received vault deletion');
-  // blog posts are public but still need the vault: Freenet keeps no browser storage between visits
+  // blog posts are public and live in their own public blog contract (no login needed to read)
   const post = await devA.publishBlogPost({ title: 'Hello Freenet', content: 'my first post' });
   await settle();
+  assert.equal(fromBase58(devA.blogKey).length, 32, 'devA.blogKey is a valid Base58 32-byte key');
+  const anonBlog = await fetchPublicBlog(devA.blogKey);
+  assert.equal(anonBlog.found, true, 'public blog contract readable without login');
+  assert.equal(anonBlog.posts[0]?.title, 'Hello Freenet', 'anonymous reader gets published post');
+  const pubBlogEntry = [...vaults.entries()].find(([, st]) => Object.keys(st.records).some((k) => k === `posts:${post.id}`));
+  assert.ok(pubBlogEntry, 'public blog contract stores post record');
+  assert.ok(Object.keys(pubBlogEntry[1].records).every((k) => k.startsWith('posts:')), 'public blog contract contains zero private records');
+  assert.ok(!Object.keys(vaults.get(vaultOf(devA))?.records || {}).some((k) => k.startsWith('posts:')), 'private vault does not leak new posts');
   const keep = new Map(sharedMap);
   sharedMap.clear(); // a fresh visit: the gateway kept nothing
   const devC = createClient(); await devC.login('fn_vault_user', 'vault-pass'); await settle();
-  assert.equal((await devC.getBlogPost(post.id))?.content, 'my first post', 'the post came back from the vault');
+  assert.equal((await devC.getBlogPost(post.id))?.content, 'my first post', 'the post came back from the public blog contract');
   for (const [k, v] of keep) if (!sharedMap.has(k)) sharedMap.set(k, v);
   const other = createClient();
   await other.login('fn_vault_other', 'other-pass');
@@ -480,6 +488,21 @@ try {
   await settle();
   const sent = Object.values(vaults.get(vaultOf(viso))?.records ?? {});
   assert.ok(sent.length && sent.every((r) => r.cert?.challenge === cert.challenge), 'records are stored with the delegation cert, signed by the app key');
+  // Viso persona public blog: published with delegation cert and readable by persona key with zero login
+  await viso.publishBlogPost({ title: 'Viso Public', content: 'from persona' });
+  await settle();
+  const visoPublic = await fetchPublicBlog(viso.blogKey, { appPath });
+  assert.equal(visoPublic.found, true, 'Viso public blog found');
+  assert.equal(visoPublic.posts[0]?.title, 'Viso Public', 'Viso public blog readable without login');
+  // Followed blogs persist E2EE across simulated Freenet reload
+  await devA.followBlog(viso.blogKey, { label: 'Viso Author' });
+  await settle();
+  assert.equal((await devB.readFollowedBlogs()).length, 1, 'followed blogs replicated E2EE to second device');
+  assert.equal((await devB.readFollowedBlogs())[0].label, 'Viso Author');
+  assert.equal((await devB.readFeeds()).length, 0, 'followed blogs excluded from RSS readFeeds()');
+  await devA.unfollowBlog(viso.blogKey);
+  await settle();
+  assert.equal((await devB.readFollowedBlogs()).length, 0, 'unfollow replicated to second device');
 
   // the list of your spaces (with their keys) comes back on a fresh visit, encrypted, for a password and a Viso sign-in alike
   const spaceSecret = (await devA.createSpace('Kept on Freenet')).spaceId;

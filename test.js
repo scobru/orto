@@ -6,7 +6,7 @@ import os_ from 'os';
 import path from 'path';
 import { createServer, totp } from './server.js';
 import { DatabaseSync } from 'node:sqlite';
-import { Orto, ZenOS, readShare, parseBookmarksHtml, bookmarksToHtml, parseSecretsCsv, parseVcf, contactsToVcf, generatePassword, normalizeServer } from './orto.js';
+import { Orto, ZenOS, readShare, parseBookmarksHtml, bookmarksToHtml, parseSecretsCsv, parseVcf, contactsToVcf, generatePassword, normalizeServer, parseBlogTarget, fetchPublicBlog, toBase58 } from './orto.js';
 
 const dir = fs.mkdtempSync(path.join(os_.tmpdir(), 'orto-test-'));
 const server = createServer({ dataDir: dir, webDir: dir });
@@ -1049,6 +1049,76 @@ console.log('17. Server-to-server sync (desktop <-> VPS)');
   const far = await vps._json('POST', '/sync', { records: { 'calendar:x': { data: '{"data":"e1.x"}', updated_at: Date.now() + 1e10, deleted: false } } });
   assert.equal(far.applied, 0); // a stamp from the future is refused
   desk.close();
+}
+
+console.log('18. Multi-blog reader, parseBlogTarget & E2EE followed blogs');
+{
+  const fnKey = toBase58(new Uint8Array(32).fill(0x2a));
+  const tLocal = parseBlogTarget('alice', { defaultServer: url });
+  assert.equal(tLocal.kind, 'web');
+  assert.equal(tLocal.user, 'alice');
+  assert.equal(tLocal.server, url);
+  const tRemote = parseBlogTarget('bob@https://other.example', { defaultServer: url });
+  assert.equal(tRemote.kind, 'web');
+  assert.equal(tRemote.user, 'bob');
+  assert.equal(tRemote.server, 'https://other.example');
+  const tUrl = parseBlogTarget('https://blog.example/blog/carol?post=p-42');
+  assert.equal(tUrl.kind, 'web');
+  assert.equal(tUrl.user, 'carol');
+  assert.equal(tUrl.server, 'https://blog.example');
+  assert.equal(tUrl.postId, 'p-42');
+  const tFn = parseBlogTarget(fnKey);
+  assert.equal(tFn.kind, 'freenet');
+  assert.equal(tFn.key, fnKey);
+  const tHash = parseBlogTarget(`#blog=${fnKey}/post-1`);
+  assert.equal(tHash.kind, 'freenet');
+  assert.equal(tHash.key, fnKey);
+  assert.equal(tHash.postId, 'post-1');
+
+  // Second server for cross-origin public blog fetch
+  const srv2 = createServer({ dataDir: path.join(dir, 'blog-srv2'), webDir: dir });
+  await new Promise((r) => srv2.listen(0, '127.0.0.1', r));
+  const url2 = 'http://127.0.0.1:' + srv2.address().port;
+  const bob = new Orto({ server: url2 });
+  await bob.login('bob', 'bob-pass', { create: true });
+  clients.push(bob);
+  await bob.publishBlogPost({ id: 'bob-1', title: 'Remote Hello', content: 'from server 2', tags: ['net'], authorAlias: 'Bob Blog' });
+
+  const localAuthor = await client('aliceblog', 'alice-pw');
+  await localAuthor.publishBlogPost({ id: 'al-1', title: 'Local Hello', content: 'from server 1', tags: ['local'] });
+
+  const gotLocal = await fetchPublicBlog('aliceblog', { server: url });
+  assert.equal(gotLocal.found, true);
+  assert.equal(gotLocal.posts[0].title, 'Local Hello');
+
+  const gotRemote = await fetchPublicBlog(`bob@${url2}`);
+  assert.equal(gotRemote.found, true);
+  assert.equal(gotRemote.title, 'Bob Blog');
+  assert.equal(gotRemote.posts[0].title, 'Remote Hello');
+
+  const reader = await client('blogreader', 'reader-pw');
+  const seenFollows = [];
+  const stopFollow = reader.onFollowedBlogs((list) => seenFollows.push(list));
+  const added = await reader.followBlog(`bob@${url2}`, { label: 'Secret Follow Name' });
+  const addedFn = await reader.followBlog(fnKey, { label: 'My Freenet Friend' });
+  assert.equal((await reader.readFollowedBlogs()).length, 2);
+  assert.equal((await reader.readFeeds()).length, 0, '_blogs must be hidden from RSS readFeeds()');
+  const rawFollows = JSON.stringify(await raw(reader, 'feeds', '_blogs'));
+  assert(!/Secret Follow Name|My Freenet Friend|bob/.test(rawFollows), 'followed blogs leaked in plaintext');
+  for (let i = 0; i < 40 && !seenFollows.some((l) => l.length === 2); i++) await new Promise((r) => setTimeout(r, 50));
+  assert(seenFollows.some((l) => l.length === 2), 'onFollowedBlogs received live update');
+  await reader.unfollowBlog(added.id);
+  await reader.unfollowBlog(addedFn.key);
+  assert.equal((await reader.readFollowedBlogs()).length, 0);
+  stopFollow();
+
+  // GET /blog returns blog.html (200 text/html)
+  fs.copyFileSync(path.resolve('web/blog.html'), path.join(dir, 'blog.html'));
+  const blogPage = await fetch(url + '/blog');
+  assert.equal(blogPage.status, 200);
+  assert.match(blogPage.headers.get('content-type') || '', /text\/html/);
+  assert.match(await blogPage.text(), /Orto Blogs/);
+  srv2.close();
 }
 
 // A syntax error in the page's inline script blanks the whole web app.

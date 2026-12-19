@@ -676,29 +676,38 @@ export function installFreenetRuntime({
       async getVault(paramsHex) {
         const { GetRequest } = await import('@freenetorg/freenet-stdlib');
         const key = await computeVaultKey(paramsHex);
+        const isPublicBlog = paramsHex.slice(64, 96) === '6f72746f2d7075626c69632d626c6f67';
         subscribedVaults.set(paramsHex, key);
-        lastVaultId = key.encode();
-        syncState = 'syncing';
-        lastSyncError = '';
-        emitStatus();
+        if (!isPublicBlog) {
+          lastVaultId = key.encode();
+          syncState = 'syncing';
+          lastSyncError = '';
+          emitStatus();
+        }
         try {
           const client = await getApi();
           const r = await withTimeout(client.get(new GetRequest(key, false, true)), 30000);
           const state = r.state.length ? JSON.parse(new TextDecoder().decode(Uint8Array.from(r.state))) : { records: {}, updated_at: 0 };
-          lastRecordCount = Object.values(state.records || {}).filter((rec) => rec && !rec.deleted).length;
-          syncState = 'synced';
-          emitStatus();
+          if (!isPublicBlog) {
+            lastRecordCount = Object.values(state.records || {}).filter((rec) => rec && !rec.deleted).length;
+            syncState = 'synced';
+            emitStatus();
+          }
           return state;
         } catch (e) {
           if (/not found/i.test(String(e))) {
-            syncState = 'empty';
-            lastRecordCount = 0;
-            emitStatus();
+            if (!isPublicBlog) {
+              syncState = 'empty';
+              lastRecordCount = 0;
+              emitStatus();
+            }
             return null;
           }
-          syncState = 'error';
-          lastSyncError = e?.message || String(e);
-          emitStatus();
+          if (!isPublicBlog) {
+            syncState = 'error';
+            lastSyncError = e?.message || String(e);
+            emitStatus();
+          }
           throw e;
         }
       },
@@ -709,11 +718,14 @@ export function installFreenetRuntime({
           import('@freenetorg/freenet-stdlib/client-request')
         ]);
         const key = await computeVaultKey(paramsHex);
+        const isPublicBlog = paramsHex.slice(64, 96) === '6f72746f2d7075626c69632d626c6f67';
         subscribedVaults.set(paramsHex, key);
-        lastVaultId = key.encode();
-        syncState = 'syncing';
-        lastSyncError = '';
-        emitStatus();
+        if (!isPublicBlog) {
+          lastVaultId = key.encode();
+          syncState = 'syncing';
+          lastSyncError = '';
+          emitStatus();
+        }
         try {
           const client = await getApi();
           const bytes = Array.from(new TextEncoder().encode(JSON.stringify(delta)));
@@ -733,12 +745,16 @@ export function installFreenetRuntime({
               true
             )), 30000);
           }
-          syncState = 'synced';
-          emitStatus();
+          if (!isPublicBlog) {
+            syncState = 'synced';
+            emitStatus();
+          }
         } catch (e) {
-          syncState = 'error';
-          lastSyncError = e?.message || String(e);
-          emitStatus();
+          if (!isPublicBlog) {
+            syncState = 'error';
+            lastSyncError = e?.message || String(e);
+            emitStatus();
+          }
           throw e;
         }
       },

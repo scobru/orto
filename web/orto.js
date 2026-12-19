@@ -260,8 +260,8 @@ const checkLinks = (links) => {
 const utf8Len = (s) => new TextEncoder().encode(s).length;
 const vaultable = (key, rec) => /^[^\s|\x00-\x1f\x7f]{1,160}$/.test(key) && key.includes(':') && (rec.deleted || (typeof rec.data === 'string' && utf8Len(rec.data) <= 2 * 1024 * 1024));
 const COLLECTIONS = ['vault', 'projects', 'calendar', 'tasks', 'bookmarks', 'contacts', 'secrets', 'feeds', 'files', 'shares', 'habits']; // encrypted ones; `posts` is public
-// Freenet keeps no browser storage between visits, so the vault carries posts too: they are public, stored as plain JSON in `data`
-const VAULT_COLLS = [...COLLECTIONS, 'posts', 'spaces']; // `spaces`: one encrypted record, the list of your Freenet spaces
+const PRIVATE_VAULT_COLLS = [...COLLECTIONS, 'spaces']; // `spaces`: one encrypted record, the list of your Freenet spaces
+const BLOG_VAULT_COLLS = ['posts']; // public posts live in their own contract instance so private metadata never leaks
 const toVault = (coll, rec) => rec && coll === 'posts' && !rec.deleted ? { ...rec, data: JSON.stringify(rec) } : rec;
 const toB64u = (u8) => toB64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const fromB64u = (b) => { const s = b.replace(/-/g, '+').replace(/_/g, '/'); return fromB64(s + '='.repeat((4 - s.length % 4) % 4)); };
@@ -399,6 +399,209 @@ export async function readShare(link) {
   const cipher = String((r.headers.get('content-type') || '').startsWith('application/json') ? (await r.json()).data : await r.text());
   const p = await unseal(await aesKey(fromB64u(u.hash.slice(1))), cipher);
   return p.kind === 'file' ? { ...p, data: fromB64(p.data) } : p;
+}
+
+export const PUBLIC_BLOG_SALT = '6f72746f2d7075626c69632d626c6f67'; // ASCII "orto-public-blog" (16 bytes)
+export const DEFAULT_ORTO_APP_PATH = '/v1/contract/web/9eBjDkH6ZXA6ehUyWBBjT6Xg4tQE4ALZjSsgXERds4yZ/';
+
+const B58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const hexToBytes = (h) => Uint8Array.from(String(h || '').match(/../g) ?? [], (b) => parseInt(b, 16));
+
+/** Encode bytes using the Bitcoin/Freenet Base58 alphabet. */
+export function toBase58(bytes) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+  const d = [];
+  for (const byte of u8) {
+    let carry = byte;
+    for (let i = 0; i < d.length; i++) { carry += d[i] << 8; d[i] = carry % 58; carry = (carry / 58) | 0; }
+    while (carry) { d.push(carry % 58); carry = (carry / 58) | 0; }
+  }
+  let out = '';
+  for (const byte of u8) { if (byte) break; out += '1'; }
+  return out + d.reverse().map((x) => B58_ALPHABET[x]).join('');
+}
+
+/** Decode a Base58 string into raw bytes. */
+export function fromBase58(str) {
+  const s = String(str || '').trim();
+  let n = 0n;
+  for (const c of s) {
+    const i = B58_ALPHABET.indexOf(c);
+    if (i < 0) throw new Error('Invalid Base58 string');
+    n = n * 58n + BigInt(i);
+  }
+  let h = n === 0n ? '' : n.toString(16);
+  if (h.length % 2) h = '0' + h;
+  const body = h ? hexToBytes(h) : new Uint8Array(0);
+  const zeros = s.length - s.replace(/^1+/, '').length;
+  if (!zeros) return body;
+  const out = new Uint8Array(zeros + body.length);
+  out.set(body, zeros);
+  return out;
+}
+
+const safeDec = (s) => { try { return decodeURIComponent(s); } catch (_) { return s; } };
+
+/**
+ * Parse a blog address (Web username, `user@server`, `/blog/<user>` URL, `#blog=<key>[/<postId>]`,
+ * Freenet Base58 32-byte key, or 64-char hex pubkey) into a canonical target descriptor.
+ */
+export function parseBlogTarget(input, { defaultServer = '', preferFreenet = false } = {}) {
+  let raw = String(input ?? '').trim();
+  if (!raw) throw new Error('Blog address required');
+  let postId = null;
+
+  const hashOrQueryBlog = /(?:^|[#&?])\/?blog=([^&#]+)/i.exec(raw);
+  if (hashOrQueryBlog) {
+    raw = hashOrQueryBlog[1].trim();
+    if (!/^https?:/i.test(raw)) {
+      const slash = raw.indexOf('/');
+      if (slash >= 0) {
+        postId = safeDec(raw.slice(slash + 1)) || null;
+        raw = safeDec(raw.slice(0, slash)).trim();
+      } else {
+        raw = safeDec(raw).trim();
+      }
+    } else {
+      raw = safeDec(raw).trim();
+    }
+  }
+
+  if (/^https?:\/\//i.test(raw)) {
+    let u;
+    try { u = new URL(raw); } catch (_) { throw new Error('Invalid blog address'); }
+    const nested = /(?:^|[#&])\/?blog=([^&]+)/i.exec(u.hash || '') || [null, u.searchParams.get('blog')];
+    if (nested[1]) return parseBlogTarget('#blog=' + nested[1], { defaultServer, preferFreenet });
+    const bm = /^\/blog\/([^/]+)/.exec(u.pathname);
+    if (bm) {
+      const user = safeDec(bm[1]).trim().toLowerCase();
+      if (!/^[a-z0-9][a-z0-9_.-]{1,31}$/.test(user)) throw new Error('Invalid blog address');
+      const server = normalizeServer(u.origin);
+      return { id: 'web:' + server + ':' + user, kind: 'web', user, server, postId: u.searchParams.get('post') || postId };
+    }
+    const uParam = u.searchParams.get('user');
+    if (uParam) {
+      const user = uParam.trim().toLowerCase();
+      if (!/^[a-z0-9][a-z0-9_.-]{1,31}$/.test(user)) throw new Error('Invalid blog address');
+      const server = normalizeServer(u.origin);
+      return { id: 'web:' + server + ':' + user, kind: 'web', user, server, postId: u.searchParams.get('post') || postId };
+    }
+    throw new Error('Invalid blog address');
+  }
+
+  if (/^[0-9a-f]{64}$/i.test(raw)) {
+    const pubHex = raw.toLowerCase();
+    const key = toBase58(hexToBytes(pubHex));
+    return { id: 'fn:' + pubHex, kind: 'freenet', key, pubHex, postId };
+  }
+
+  if (/^[1-9A-HJ-NP-Za-km-z]{32,45}$/.test(raw)) {
+    try {
+      const bytes = fromBase58(raw);
+      if (bytes.length === 32) {
+        const pubHex = hex(bytes);
+        const key = toBase58(bytes);
+        return { id: 'fn:' + pubHex, kind: 'freenet', key, pubHex, postId };
+      }
+    } catch (_) {}
+  }
+
+  const remoteMatch = /^@?([a-z0-9][a-z0-9_.-]{1,31})@(.+)$/i.exec(raw);
+  if (remoteMatch) {
+    const user = remoteMatch[1].toLowerCase();
+    const srvRaw = remoteMatch[2].trim();
+    const server = normalizeServer(/^https?:\/\//i.test(srvRaw) ? srvRaw : 'https://' + srvRaw);
+    return { id: 'web:' + server + ':' + user, kind: 'web', user, server, postId };
+  }
+
+  const localMatch = /^@?([a-z0-9][a-z0-9_.-]{1,31})$/i.exec(raw);
+  if (localMatch) {
+    if (preferFreenet && !defaultServer && globalThis.location?.port === '7509') {
+      throw new Error('Paste a Freenet blog key (Base58) or full https://server/blog/user URL');
+    }
+    const user = localMatch[1].toLowerCase();
+    const server = defaultServer ? normalizeServer(defaultServer) : '';
+    return { id: 'web:' + server + ':' + user, kind: 'web', user, server, postId };
+  }
+
+  throw new Error('Invalid blog address');
+}
+
+const normPublicPost = (rec, authorPub) => ({
+  id: String(rec.id || rec.soul || ''),
+  title: String(rec.title || ''),
+  content: String(rec.content || ''),
+  tags: asList(rec.tags),
+  authorAlias: String(rec.authorAlias || authorPub),
+  authorPub,
+  createdAt: Number(rec.createdAt) || Number(rec.updatedAt) || 0,
+  updatedAt: Number(rec.updatedAt) || 0
+});
+
+/**
+ * Fetch a public Orto blog without authentication, from either a Web server (same-origin or CORS)
+ * or Freenet (checking both direct Ed25519 and Viso-delegated public blog vault parameters).
+ */
+export async function fetchPublicBlog(targetInput, { server = '', appPath = '' } = {}) {
+  const target = typeof targetInput === 'object' && targetInput?.kind
+    ? targetInput
+    : parseBlogTarget(targetInput, { defaultServer: server });
+
+  if (target.kind === 'freenet') {
+    const FV = globalThis.FreenetVault;
+    if (!FV) throw new Error('Freenet node unavailable');
+    const resolvedAppPath = appPath
+      || globalThis.location?.pathname?.match(/^(\/v[12]\/contract\/web\/[^/]+\/)/)?.[1]
+      || DEFAULT_ORTO_APP_PATH;
+    const directParams = target.pubHex + PUBLIC_BLOG_SALT;
+    const visoParams = target.pubHex + PUBLIC_BLOG_SALT + hex(new TextEncoder().encode(resolvedAppPath));
+    const [vDirect, vViso] = await Promise.all([FV.getVault(directParams), FV.getVault(visoParams)]);
+    const merged = new Map();
+    for (const st of [vDirect, vViso]) {
+      for (const [k, r] of Object.entries(st?.records || {})) {
+        if (!k.startsWith('posts:') || !r) continue;
+        const cur = merged.get(k);
+        if (!cur || r.updated_at > cur.updated_at || (r.updated_at === cur.updated_at && String(r.sig || '') > String(cur.sig || ''))) {
+          merged.set(k, r);
+        }
+      }
+    }
+    const posts = [];
+    for (const [k, r] of merged) {
+      if (r.deleted) continue;
+      let parsed = null;
+      try { parsed = JSON.parse(r.data); } catch (_) { continue; }
+      if (!parsed || (!parsed.title && !parsed.content)) continue;
+      posts.push(normPublicPost({ ...parsed, soul: k.slice(6), updatedAt: r.updated_at }, target.key));
+    }
+    posts.sort((a, b) => b.createdAt - a.createdAt);
+    const shortKey = target.key.slice(0, 10);
+    const alias = posts[0]?.authorAlias || '';
+    const title = alias && !alias.startsWith('fn_') ? alias : shortKey;
+    return { target, found: !!(vDirect || vViso), title, handle: shortKey, posts, rssUrl: null };
+  }
+
+  const base = target.server ? normalizeServer(target.server) : (server ? normalizeServer(server) : '');
+  const r = await fetch(`${base}/api/u/${encodeURIComponent(target.user)}/posts`);
+  if (!r.ok) throw Object.assign(new Error(r.status === 404 ? `Blog "${target.user}" not found` : `HTTP ${r.status}`), { status: r.status });
+  const raw = await r.json();
+  const posts = (Array.isArray(raw) ? raw : [])
+    .filter((p) => p && !p.deleted)
+    .map((p) => normPublicPost(p, target.user))
+    .sort((a, b) => b.createdAt - a.createdAt);
+  let host = '';
+  try { if (base) host = new URL(base).host; } catch (_) {}
+  const handle = host ? `@${target.user}@${host}` : `@${target.user}`;
+  const title = posts[0]?.authorAlias || target.user;
+  return {
+    target,
+    found: true,
+    title,
+    handle,
+    posts,
+    rssUrl: `${base}/blog/${encodeURIComponent(target.user)}/feed.xml`,
+    publicUrl: `${base}/blog/${encodeURIComponent(target.user)}`
+  };
 }
 
 export class Orto {
@@ -621,10 +824,25 @@ export class Orto {
     const pub = hex(fromB64u((await crypto.subtle.exportKey('jwk', priv)).x));
     const salt = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(deleg ? 'orto-vault-v1|viso|' + deleg.persona : 'orto-vault-v1|' + secretHex))).slice(0, 16));
     const params = deleg ? deleg.persona + salt + hex(new TextEncoder().encode(deleg.appPath)) : pub + salt; // contracts/vault: persona || salt || app path
-    const v = { FV, params, cert: deleg?.cert ?? null, priv, exists: false, readyDone: false, ready: null, pending: new Map(), timer: null, prefix, owner: this, syncing: Promise.resolve(), flushing: Promise.resolve(), unsub: null };
+    const v = { FV, params, cert: deleg?.cert ?? null, priv, exists: false, readyDone: false, ready: null, pending: new Map(), timer: null, prefix, colls: PRIVATE_VAULT_COLLS, legacyReadPosts: !this._space, owner: this, syncing: Promise.resolve(), flushing: Promise.resolve(), unsub: null };
     base._vaults.set(prefix, v);
     v.unsub = await FV.onVaultUpdate(v.params, () => this._vaultSync(v).catch(() => {}));
     v.ready = this._vaultSync(v).catch((e) => console.warn('[Freenet] vault sync failed:', e));
+    if (!this._space) {
+      const ownerHex = deleg ? deleg.persona : pub;
+      base.blogPubHex = ownerHex;
+      base.blogKey = toBase58(hexToBytes(ownerHex));
+      const blogKeyPrefix = prefix + 'posts:';
+      if (!base._vaults.has(blogKeyPrefix)) {
+        const blogParams = deleg ? deleg.persona + PUBLIC_BLOG_SALT + hex(new TextEncoder().encode(deleg.appPath)) : pub + PUBLIC_BLOG_SALT;
+        const blogV = { FV, params: blogParams, cert: deleg?.cert ?? null, priv, exists: false, readyDone: false, ready: null, pending: new Map(), timer: null, prefix, colls: BLOG_VAULT_COLLS, legacyReadPosts: false, owner: this, syncing: Promise.resolve(), flushing: Promise.resolve(), unsub: null };
+        base._vaults.set(blogKeyPrefix, blogV);
+        blogV.unsub = await FV.onVaultUpdate(blogV.params, () => this._vaultSync(blogV).catch(() => {}));
+        // Chain after private vault ready so legacy posts:* pulled from older private vaults migrate automatically,
+        // and no empty public blog contract is published when there are no posts.
+        blogV.ready = Promise.resolve(v.ready).then(() => this._vaultSync(blogV)).catch((e) => console.warn('[Freenet] blog sync failed:', e));
+      }
+    }
   }
 
   /** Pull what other devices wrote (newer wins), then push local records the network lacks or holds older. */
@@ -647,7 +865,7 @@ export class Orto {
         const i = k.indexOf(':');
         if (i <= 0) continue;
         const coll = k.slice(0, i), soul = k.slice(i + 1);
-        if (!VAULT_COLLS.includes(coll)) continue;
+        if (!v.colls.includes(coll) && !(v.legacyReadPosts && coll === 'posts')) continue;
         const raw = this._safeStorageGet(v.prefix + k);
         let cur = null;
         if (raw) { try { cur = JSON.parse(raw); } catch (_) {} }
@@ -659,7 +877,7 @@ export class Orto {
       }
       for (const k of this._safeStorageKeys(v.prefix)) {
         const key = k.slice(v.prefix.length), i = key.indexOf(':'), coll = i > 0 ? key.slice(0, i) : '';
-        if (!VAULT_COLLS.includes(coll)) continue; // keys of shared spaces start with "sp:"
+        if (!v.colls.includes(coll)) continue; // keys of shared spaces start with "sp:"
         let parsed = null;
         try { parsed = JSON.parse(this._safeStorageGet(k) || 'null'); } catch (_) {}
         const rec = toVault(coll, parsed);
@@ -671,9 +889,10 @@ export class Orto {
   }
 
   _vaultQueue(coll, soul, rec) {
-    const v = (this._base || this)._vaults?.get(this._vaultPrefix());
+    const mapKey = coll === 'posts' ? this._vaultPrefix() + 'posts:' : this._vaultPrefix();
+    const v = (this._base || this)._vaults?.get(mapKey);
     rec = toVault(coll, rec);
-    if (!v || !VAULT_COLLS.includes(coll) || !vaultable(`${coll}:${soul}`, rec)) return;
+    if (!v || !v.colls.includes(coll) || !vaultable(`${coll}:${soul}`, rec)) return;
     v.pending.set(`${coll}:${soul}`, rec);
     clearTimeout(v.timer);
     v.timer = setTimeout(() => this._vaultFlush(v).catch(() => {}), 300); // one update for a burst of edits
@@ -2579,6 +2798,55 @@ export class Orto {
     if (!alias) throw new Error('Alias is required.');
     try { return (await this._json('GET', '/u/' + encodeURIComponent(alias.trim().toLowerCase()))).name; }
     catch (e) { if (e.status === 404) return null; throw e; }
+  }
+
+  // ponytail: single _blogs record LWW in feeds (no url field so RSS ignores it); per-blog souls if high-concurrency multi-device follows matter
+  async readFollowedBlogs() {
+    const base = this._base || this;
+    const r = await base._get('feeds', '_blogs');
+    return Array.isArray(r?.blogs) ? r.blogs : [];
+  }
+
+  async followBlog(targetInput, { label = '' } = {}) {
+    const base = this._base || this;
+    base._needKey();
+    const parsed = typeof targetInput === 'object' && targetInput?.kind
+      ? targetInput
+      : parseBlogTarget(targetInput, { defaultServer: base.server, preferFreenet: base.mode === 'freenet' });
+    const list = await base.readFollowedBlogs();
+    const existing = list.find((b) => b.id === parsed.id);
+    const entry = {
+      id: parsed.id,
+      kind: parsed.kind,
+      ...(parsed.kind === 'freenet' ? { key: parsed.key, pubHex: parsed.pubHex } : { user: parsed.user, server: parsed.server || '' }),
+      label: String(label || existing?.label || '').trim().slice(0, 80),
+      addedAt: existing?.addedAt || Date.now()
+    };
+    const next = existing ? list.map((b) => (b.id === parsed.id ? entry : b)) : [...list, entry];
+    await base.put('feeds', '_blogs', { blogs: next });
+    return entry;
+  }
+
+  async unfollowBlog(idOrInput) {
+    const base = this._base || this;
+    base._needKey();
+    let parsed = null;
+    try { parsed = parseBlogTarget(idOrInput, { defaultServer: base.server, preferFreenet: base.mode === 'freenet' }); } catch (_) {}
+    const list = await base.readFollowedBlogs();
+    const next = list.filter((b) => b.id !== idOrInput && (!b.key || b.key !== idOrInput) && (!parsed || b.id !== parsed.id));
+    await base.put('feeds', '_blogs', { blogs: next });
+    return { id: idOrInput, removed: list.length !== next.length };
+  }
+
+  onFollowedBlogs(callback) {
+    const base = this._base || this;
+    return base._on('feeds', (r, soul, del) => {
+      if (soul === '_blogs') callback(del ? [] : (Array.isArray(r?.blogs) ? r.blogs : []));
+    }, (r) => Array.isArray(r?.blogs));
+  }
+
+  fetchBlog(targetInput, opts = {}) {
+    return fetchPublicBlog(targetInput, { server: (this._base || this).server, ...opts });
   }
 }
 
