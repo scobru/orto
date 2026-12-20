@@ -11397,6 +11397,7 @@ print("Welcome to Orto!")
           const storedSecret = safeStore.getItem('orto_freenet_secret');
           const storedPub = safeStore.getItem('orto_freenet_pub');
           const storedPersona = safeStore.getItem('orto_freenet_persona');
+          const storedViso = safeStore.getItem('orto_viso_session');
           fnBox.innerHTML = `
             <div style="font-size:12.5px;display:flex;flex-direction:column;gap:8px;">
               <div><b>Identity / Persona:</b> <code style="font-size:11.5px;word-break:break-all;user-select:all;">${escapeHtml(storedPersona || pair.pub)}</code></div>
@@ -11405,17 +11406,19 @@ print("Welcome to Orto!")
                 <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#2ec4b6;"></span>
                 Natively connected to the local Freenet node
               </div>
+              ${storedViso ? `<p class="hint" style="color:var(--text-muted);margin-top:2px;">
+                <i class="ti ti-shield-check" style="color:#0096c7;"></i> Session delegated via Viso / Whoiam.
+              </p>` : ''}
               ${storedSecret ? `
-              <div class="cal-actions" style="justify-content:flex-start;margin-top:2px;">
+              <div class="cal-actions" style="justify-content:flex-start;margin-top:2px;flex-wrap:wrap;">
                 <button class="cal-btn" id="st-fn-copy-key"><i class="ti ti-copy"></i> Copy secret key</button>
                 <button class="cal-btn" id="st-fn-dl-key"><i class="ti ti-download"></i> Download backup (.txt)</button>
-              </div>` : `
-              <p class="hint" style="color:var(--text-muted);margin-top:2px;">
-                <i class="ti ti-shield-check" style="color:#0096c7;"></i> Session delegated via Viso / Whoiam.
-              </p>`}
+                <button class="cal-btn" id="st-fn-copy-sync"><i class="ti ti-server"></i> Copy server sync${storedViso ? ' (Viso)' : ''}</button>
+              </div>` : ''}
             </div>`;
           const btnCopy = fnBox.querySelector('#st-fn-copy-key');
           const btnDl = fnBox.querySelector('#st-fn-dl-key');
+          const btnSync = fnBox.querySelector('#st-fn-copy-sync');
           if (btnCopy) btnCopy.onclick = async () => {
             try {
               await navigator.clipboard.writeText(storedSecret);
@@ -11426,6 +11429,15 @@ print("Welcome to Orto!")
           };
           if (btnDl) btnDl.onclick = () => {
             download(new Blob([`Orto Sovereign Freenet Key: Keep this safe!\n${storedSecret}\n`], { type: 'text/plain' }), 'orto-freenet-key.txt');
+          };
+          if (btnSync) btnSync.onclick = async () => {
+            const text = exportServerSync();
+            try {
+              await navigator.clipboard.writeText(text);
+              showToast('Server sync env copied (replace user with your server username)');
+            } catch (_) {
+              alert(text);
+            }
           };
           return;
         }
