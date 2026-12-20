@@ -1,7 +1,9 @@
-# fdev (Freenet dev CLI) is what freenet-sync.js calls to talk to the node: build it once in a Rust stage, copy only the binary.
-FROM rust:1-slim-bookworm AS fdev
-RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev build-essential && rm -rf /var/lib/apt/lists/*
-RUN cargo install fdev --locked && cp /usr/local/cargo/bin/fdev /fdev
+# fdev (Freenet dev CLI) is what freenet-sync.js calls to talk to the node: take the prebuilt static binary (compiling it with cargo OOMs/times out on small CapRover hosts).
+FROM debian:bookworm-slim AS fdev
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN set -e; case "$(uname -m)" in aarch64) a=aarch64;; *) a=x86_64;; esac; \
+    curl -fsSL "https://github.com/freenet/freenet-core/releases/latest/download/fdev-$a-unknown-linux-musl.tar.gz" | tar -xz -C /tmp; \
+    cp "$(find /tmp -type f -name fdev | head -n1)" /fdev && chmod +x /fdev
 
 FROM node:22-slim
 WORKDIR /app
