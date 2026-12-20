@@ -54,6 +54,9 @@ Put it behind a reverse proxy with HTTPS (Caddy, nginx) before exposing it to th
 | `ORTO_ADMIN_PASS` | off | min 8 chars: turns on the admin panel at `/admin` (see below) |
 | `ORTO_PUBLIC_URL` | from the request | base of the links in the blog's RSS feed (set it behind a proxy that does not pass `Host`) |
 | `ORTO_FEEDS_PRIVATE` | off | `1` lets the feed reader fetch private/LAN addresses (refused by default) |
+| `ORTO_FREENET_NODE` | `ws://127.0.0.1:7509/v1/contract/command` | Freenet node WebSocket URL for server sync (`?encodingProtocol=native` added automatically for `fdev`) |
+| `ORTO_FREENET_SYNC` | off | `<user>:<64-hex-secret>` to auto-sync that account with Freenet at start and every `ORTO_FREENET_SYNC_MIN` (5) min |
+| `ORTO_FREENET_VISO` | off | Viso delegation JSON (`{persona,appPath,cert}`) when syncing a Viso persona vault |
 
 **AI agents.** With a shell (Claude Code, Cowork, scripts), `SKILL.md` + `cli.js` is enough. For clients without a shell (Claude Desktop, other MCP apps) there is a small MCP server over stdio, `mcp.js`. It must run **on your machine**, not in a hosted service: it holds your password and does the encryption, so the Orto server still only sees ciphertext. Tools (51): list, read, create and partially update notes, calendar events, tasks, bookmarks and contacts; links between notes, events and tasks; feeds (list, read, add, rename, mark read, OPML); blog (list, publish); files (list, read text, upload up to 5 MB, move, folders/albums/playlists); public share links (create, list, revoke); shared spaces (list, create, invite, accept, members, links, copy, remove, leave); and one `delete`. `ORTO_SPACE=<id>` points every tool at one space. The model sees whatever you let it read: you are sending that text to your AI provider.
 
@@ -122,7 +125,9 @@ node server.js freenet-identity --import <64 hex>     # on another device: same 
 node server.js freenet-sync --user <name>             # pull what others wrote, push what changed here
 ```
 
-The identity file is `<data>/freenet-identity.json` (keep it private). The vault contract is `contracts/vault` (Rust, `cargo test`; package with `fdev build` from that folder, output in `build/freenet/`; `ORTO_VAULT_WASM` overrides the path). Every record is signed on its own with the identity key (or a Viso delegation, supported by the contract), merged last-write-wins.
+The identity file is `<data>/freenet-identity.json` (keep it private). The Docker image ships the prebuilt `fdev` binary. The vault contract is `contracts/vault` (Rust, `cargo test`; package with `fdev build` from that folder, output in `build/freenet/`; `ORTO_VAULT_WASM` overrides the path). Every record is signed on its own with the identity key (or a Viso delegation, supported by the contract), merged last-write-wins.
+
+For hosted servers, set `ORTO_FREENET_NODE`, `ORTO_FREENET_SYNC=<user>:<64-hex-secret>`, and (only if signed in via Viso) `ORTO_FREENET_VISO=<json>` — **Settings > Freenet Sovereign Identity > Copy server sync** (or `exportServerSync()` in the browser console) copies these. Note: server Freenet sync is meant for replicating between your own Orto servers (same username and password) or syncing public blog `posts`. Orto Freenet (`fn_*`) derives its AES key from the Freenet secret itself, so putting that secret on a server exposes decryption to the host and cannot decrypt into a different `user:password` account (use **Settings > Export everything / Import** or `remote-login` to keep zero-knowledge).
 
 ## Shared spaces
 
