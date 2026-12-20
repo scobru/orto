@@ -199,7 +199,25 @@ function findFdev() {
   }
   return 'fdev';
 }
-const fdev = (args, opts = {}) => execFileSync(findFdev(), args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, ...opts });
+export function fdevNodeUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return undefined;
+  try {
+    const u = new URL(s.includes('://') ? s : `ws://${s}`);
+    if (u.protocol === 'http:') u.protocol = 'ws:';
+    else if (u.protocol === 'https:') u.protocol = 'wss:';
+    if (!u.pathname || u.pathname === '/') u.pathname = '/v1/contract/command';
+    u.searchParams.set('encodingProtocol', 'native'); // fdev decodes bincode, node defaults to Flatbuffers without this
+    return u.toString();
+  } catch (_) {
+    return s;
+  }
+}
+const fdev = (args, opts = {}) => {
+  const nodeUrl = fdevNodeUrl(process.env.FREENET_NODE_URL || process.env.ORTO_FREENET_NODE);
+  const env = nodeUrl ? { ...process.env, FREENET_NODE_URL: nodeUrl } : process.env;
+  return execFileSync(findFdev(), args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, env, ...opts });
+};
 const withTmp = (fn) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orto-'));
   const tmp = (name, content) => {

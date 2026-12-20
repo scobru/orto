@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { createIdentity, loadIdentity, buildDelta, applyState, paramsHex, PUBLIC_BLOG_SALT, blogParamsHex, blogKey, buildBlogDelta, applyBlogState, setDelegation, signRecord } from './freenet-sync.js';
+import { createIdentity, loadIdentity, buildDelta, applyState, paramsHex, PUBLIC_BLOG_SALT, blogParamsHex, blogKey, buildBlogDelta, applyBlogState, setDelegation, signRecord, fdevNodeUrl } from './freenet-sync.js';
 
 const mkdb = (withTombstones = true) => {
   const db = new DatabaseSync(':memory:');
@@ -108,4 +108,12 @@ test('Viso delegation: persona-owned params, cert on every record', () => {
   assert.ok(blogParamsHex(id).startsWith(persona + PUBLIC_BLOG_SALT));
   assert.equal(signRecord(id, 'notes:a', 'x', 1).cert.challenge, `wd1.${id.pub}.n`);
   assert.throws(() => setDelegation(d, id, { persona, appPath: '/', cert: { challenge: 'wd1.other.n' } }), /different app key/);
+});
+
+
+test('fdevNodeUrl ensures ws(s) + /v1/contract/command + encodingProtocol=native', () => {
+  assert.equal(fdevNodeUrl(''), undefined);
+  assert.equal(fdevNodeUrl('ws://127.0.0.1:7509/v1/contract/command'), 'ws://127.0.0.1:7509/v1/contract/command?encodingProtocol=native');
+  assert.equal(fdevNodeUrl('https://fn.example.com'), 'wss://fn.example.com/v1/contract/command?encodingProtocol=native');
+  assert.equal(fdevNodeUrl('wss://fn.example.com/sec/v1/contract/command?encodingProtocol=flatbuffers'), 'wss://fn.example.com/sec/v1/contract/command?encodingProtocol=native');
 });
