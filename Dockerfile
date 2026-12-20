@@ -1,5 +1,12 @@
+# fdev (Freenet dev CLI) is what freenet-sync.js calls to talk to the node: build it once in a Rust stage, copy only the binary.
+FROM rust:1-slim-bookworm AS fdev
+RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev build-essential && rm -rf /var/lib/apt/lists/*
+RUN cargo install fdev --locked && cp /usr/local/cargo/bin/fdev /fdev
+
 FROM node:22-slim
 WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends libssl3 ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=fdev /fdev /usr/local/bin/fdev
 COPY server.js orto.js ml-kem768.js demo.js freenet-sync.js ./
 COPY web ./web
 COPY contracts ./contracts
