@@ -4998,6 +4998,7 @@
           <button class="cal-btn" onclick="filesNewGroup()"><i class="ti ti-folder-plus"></i> <span id="files-newgroup">New folder</span></button>
           <button class="cal-btn hidden" id="files-rengroup" onclick="filesRenameGroup()" title="Rename" aria-label="Rename"><i class="ti ti-pencil"></i></button>
           <button class="cal-btn hidden" id="files-delgroup" onclick="filesDeleteGroup()" title="Delete (the files stay)" aria-label="Delete"><i class="ti ti-folder-x"></i></button>
+          <button class="cal-btn hidden" id="files-dl-zip" onclick="filesDownloadZip()" title="Download shown files as ZIP"><i class="ti ti-download"></i> ZIP</button>
           <button class="cal-btn primary" onclick="document.getElementById('files-input').click()"><i class="ti ti-upload"></i> Upload</button>
           <input type="file" id="files-input" class="hidden" multiple onchange="filesUpload(this)">
         </div>
@@ -5458,7 +5459,7 @@
 
   <!-- App logic: talks to the Orto server; all encryption happens here -->
   <script type="module">
-    import { Orto, DEFAULT_SERVER, PUBLIC_BLOG_SALT, toBase58, fromBase58, parseBlogTarget, fetchPublicBlog, normalizeServer, contactsToVcf, generatePassword, readShare, parseBookmarksHtml, bookmarksToHtml, bookmarkSoul } from './orto.js';
+    import { Orto, DEFAULT_SERVER, PUBLIC_BLOG_SALT, toBase58, fromBase58, parseBlogTarget, fetchPublicBlog, normalizeServer, contactsToVcf, generatePassword, readShare, parseBookmarksHtml, bookmarksToHtml, bookmarkSoul, buildZip, zipSafePath } from './orto.js';
     import { ml_kem768 } from './ml-kem768.js';
 
     // Freenet environment detection & core module state
@@ -10806,6 +10807,7 @@ print("Welcome to Orto!")
       const kind = groupKind(), pool = kind === 'album' ? files.filter(isPhoto) : files;
       const sel = renderFileGroups(pool, kind);
       const shown = pool.filter(f => sel === null || (f[kind] || '') === sel || (kind === 'folder' && sel !== '' && (f.folder || '').startsWith(sel + '/')));
+      document.getElementById('files-dl-zip')?.classList.toggle('hidden', !shown.length);
       if (filesView === 'photos') {
         items.innerHTML = shown.length ? shown.map(f => `<div class="photo-tile" title="${escapeHtml(f.name)}" data-id="${escapeHtml(f.id)}">${typeof f.thumb === 'string' && f.thumb.startsWith('data:image/') ? `<img src="${escapeHtml(f.thumb)}" alt="">` : '<i class="ti ti-photo"></i>'}</div>`).join('') : '<div class="blog-empty">' + (sel === null ? 'No photos yet. Use Upload.' : 'No photos here. Use Upload, or add one to this album from its menu.') + '</div>';
         items.onclick = (e) => { const tile = e.target.closest('.photo-tile'); if (tile?.dataset.id) photoOpen(tile.dataset.id); };
@@ -10925,6 +10927,41 @@ print("Welcome to Orto!")
     }
     async function filesDownload(id, name) {
       try { download(new Blob([await os.downloadFile(id, { meta: filesCache.find(f => f.id === id) })]), name || 'download'); } catch (e) { showToast(e.message); }
+    }
+    let filesZipBusy = false;
+    async function filesDownloadZip() {
+      if (filesZipBusy) return;
+      const kind = groupKind(), pool = kind === 'album' ? filesCache.filter(isPhoto) : filesCache;
+      const sel = selGet(kind);
+      const shown = pool.filter(f => sel === null || (f[kind] || '') === sel || (kind === 'folder' && sel !== '' && (f.folder || '').startsWith(sel + '/')));
+      if (!shown.length) return showToast('Nothing to download');
+      filesZipBusy = true;
+      const btn = document.getElementById('files-dl-zip');
+      if (btn) btn.disabled = true;
+      try {
+        const entries = [], used = new Set(), failed = [];
+        for (const [i, f] of shown.entries()) {
+          showToast(`Downloading ${i + 1}/${shown.length}: ${f.name}…`);
+          try {
+            const bytes = await os.downloadFile(f.id, { meta: f });
+            let sub = f[kind] || '';
+            if (sel) sub = sub === sel ? '' : sub.startsWith(sel + '/') ? sub.slice(sel.length + 1) : sub;
+            entries.push({ name: zipSafePath(sub, f.name, used, f.id), data: bytes, mtime: f.addedAt });
+          } catch (err) {
+            failed.push({ name: f.name, error: err?.message || String(err) });
+            console.error('ZIP download error for ' + f.name + ':', err);
+          }
+        }
+        if (!entries.length) return showToast('Download failed: ' + (failed[0]?.error || 'no files'));
+        const baseName = sel ? sel.replace(/[\\/]+/g, '-').replace(/^-+|-+$/g, '') : (filesView === 'photos' ? 'orto-photos' : 'orto-files');
+        download(buildZip(entries), `${baseName || 'orto-files'}-${new Date().toISOString().slice(0, 10)}.zip`);
+        showToast(failed.length ? `Downloaded ${entries.length} files (${failed.length} failed: ${failed.map(x => x.name).slice(0, 3).join(', ')})` : `Downloaded ${entries.length} files`);
+      } catch (e) {
+        showToast(e.message);
+      } finally {
+        filesZipBusy = false;
+        if (btn) btn.disabled = false;
+      }
     }
     async function filesDelete(id) {
       if (!confirm('Delete this file?')) return;
@@ -11337,9 +11374,9 @@ print("Welcome to Orto!")
         </label>
         <p class="hint">Deep links like <code>?app=calendar</code> always open that app directly.</p>
         <h4>Backup &amp; migration</h4>
-        <p class="hint">Export saves everything decrypted as one file (plain text: keep it safe). Import it into any account on any server.</p>
+        <p class="hint">Export saves a .zip archive with your decrypted data (<code>orto-backup.json</code>) and real files in <code>files/</code> (or .json only if file contents are unchecked). Plain text: keep it safe. Import accepts both .zip and .json.</p>
         <label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="st-files" checked> Include file contents</label>
-        <div class="cal-actions" style="justify-content:flex-start"><button class="cal-btn" id="st-export">Export everything</button><button class="cal-btn" id="st-import">Import…</button><input type="file" id="st-import-file" accept=".json,application/json" class="hidden"></div>
+        <div class="cal-actions" style="justify-content:flex-start"><button class="cal-btn" id="st-export">Export everything</button><button class="cal-btn" id="st-import">Import…</button><input type="file" id="st-import-file" accept=".json,.zip,application/json,application/zip" class="hidden"></div>
         ${isFreenet ? `<h4>Freenet Sovereign Identity</h4>
         <p class="hint">Orto is running as a native sovereign app directly on your local Freenet node.</p>
         <div id="st-freenet"><p class="hint">Loading Freenet status…</p></div>` : ''}
@@ -11372,7 +11409,22 @@ print("Welcome to Orto!")
       $('st-close').onclick = () => closeModal();
       $('st-export').onclick = async () => {
         showToast('Exporting…');
-        try { download(new Blob([JSON.stringify(await os.exportAll({ files: $('st-files').checked }))], { type: 'application/json' }), `orto-${pair.pub}-${new Date().toISOString().slice(0, 10)}.json`); showToast('Exported'); }
+        try {
+          const stamp = new Date().toISOString().slice(0, 10);
+          if ($('st-files').checked) {
+            const res = await os.exportZip({ files: true, onProgress: ({ done, total, name }) => { if (total) showToast(`Exporting ${done}/${total}: ${name}…`); } });
+            download(res.blob, `orto-${pair.pub}-${stamp}.zip`);
+            if (res.failed.length) {
+              console.warn('Export file failures:', res.failed);
+              showToast(`Exported with ${res.failed.length} file error(s): ${res.failed.map(x => x.name).slice(0, 3).join(', ')}`);
+            } else {
+              showToast(`Exported (${res.fileCount} files in ZIP)`);
+            }
+          } else {
+            download(new Blob([JSON.stringify(await os.exportAll({ files: false }))], { type: 'application/json' }), `orto-${pair.pub}-${stamp}.json`);
+            showToast('Exported JSON (without files)');
+          }
+        }
         catch (e) { showToast(e.message); }
       };
       $('st-import').onclick = () => $('st-import-file').click();
@@ -11381,7 +11433,10 @@ print("Welcome to Orto!")
         if (!confirm('Import ' + file.name + ' into this account? Items with the same id are overwritten.')) return;
         showToast('Importing…');
         try {
-          const r = await os.importAll(JSON.parse(await file.text()));
+          const isZip = /\.zip$/i.test(file.name) || /zip/i.test(file.type || '');
+          const r = isZip
+            ? await os.importZip(file, { onProgress: ({ done, total, name }) => { if (total) showToast(`Importing file ${done}/${total}: ${name}…`); } })
+            : await os.importAll(JSON.parse(await file.text()));
           showToast(`Imported ${r.records} items, ${r.posts} posts, ${r.files} files`);
           if (mediaMode) renderMedia();
           else if (filesMode) renderFiles();
@@ -11729,7 +11784,7 @@ ${codes}
       };
     }
     window.serverConfig = serverConfig;
-    Object.assign(window, { openGarden, openMedia, mediaTabSet, mediaSearch, mediaPlay, suggestTagsForNote, suggestEmojiForNote, openFiles, filesUpload, filesDownload, filesDelete, filesShare, filesPick, noteAttach, filesNewGroup, filesRenameGroup, filesDeleteGroup, filesMove, photoOpen, shareNoteLink, openSettings, openSpaces, copyToSpace });
+    Object.assign(window, { openGarden, openMedia, mediaTabSet, mediaSearch, mediaPlay, suggestTagsForNote, suggestEmojiForNote, openFiles, filesUpload, filesDownload, filesDownloadZip, filesDelete, filesShare, filesPick, noteAttach, filesNewGroup, filesRenameGroup, filesDeleteGroup, filesMove, photoOpen, shareNoteLink, openSettings, openSpaces, copyToSpace });
 
     Object.assign(window, { openBookmarks, bmSearch, bmPickFolder, bmAdd, bmImport, bmDelete, bmEdit, bmRenameFolder, bmDeleteFolder, bmExport });
 

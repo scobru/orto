@@ -216,6 +216,166 @@ export async function bookmarkSoul(url) {
   return 'bm-' + [...new Uint8Array(h)].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+// ─── Zero-dependency ZIP (Store writer, Store+Deflate reader, UTF-8) ─────────────────────────
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+const crc32 = (bytes) => {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+};
+const dosDateTime = (ms) => {
+  const d = new Date(Number.isFinite(ms) && ms > 0 ? ms : Date.now());
+  const yr = Math.min(2107, Math.max(1980, d.getFullYear()));
+  return {
+    time: ((d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1)) & 0xffff,
+    date: (((yr - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()) & 0xffff
+  };
+};
+
+/** Build a collision-free relative ZIP path preserving subfolders. */
+export function zipSafePath(folder, name, used, suffix = '') {
+  const cleanSeg = (s) => String(s || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim();
+  const dirs = String(folder || '').split(/[\\/]+/).map(cleanSeg).filter((s) => s && s !== '.' && s !== '..');
+  const baseRaw = String(name || '').split(/[\\/]+/).pop() || 'file';
+  const base = cleanSeg(baseRaw).replace(/^\.+$/, 'file') || 'file';
+  const dirPrefix = dirs.length ? dirs.join('/') + '/' : '';
+  let candidate = dirPrefix + base;
+  if (!used.has(candidate.toLowerCase())) { used.add(candidate.toLowerCase()); return candidate; }
+  const dot = base.lastIndexOf('.');
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  const ext = dot > 0 ? base.slice(dot) : '';
+  const tag = suffix ? String(suffix).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8) : '';
+  if (tag) {
+    candidate = `${dirPrefix}${stem} (${tag})${ext}`;
+    if (!used.has(candidate.toLowerCase())) { used.add(candidate.toLowerCase()); return candidate; }
+  }
+  for (let i = 2; ; i++) {
+    candidate = `${dirPrefix}${stem} (${i})${ext}`;
+    if (!used.has(candidate.toLowerCase())) { used.add(candidate.toLowerCase()); return candidate; }
+  }
+}
+
+/** Package `[{ name, data (Uint8Array|string), mtime? }]` into an uncompressed (Store) ZIP Blob. */
+export function buildZip(entries) {
+  if (entries.length > 0xffff) throw new Error('Too many files for a single ZIP archive');
+  const enc = new TextEncoder();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const nameBytes = enc.encode(String(entry.name || 'file').replace(/^\/+/, ''));
+    const data = entry.data instanceof Uint8Array ? entry.data : enc.encode(String(entry.data ?? ''));
+    if (data.length >= 0xffffffff || offset + 30 + nameBytes.length + data.length >= 0xffffffff) {
+      throw new Error('Archive exceeds 4 GB ZIP limit');
+    }
+    const crc = crc32(data);
+    const { time, date } = dosDateTime(entry.mtime);
+    const lh = new Uint8Array(30 + nameBytes.length);
+    const ldv = new DataView(lh.buffer);
+    ldv.setUint32(0, 0x04034b50, true);
+    ldv.setUint16(4, 20, true);
+    ldv.setUint16(6, 0x0800, true); // UTF-8 filename
+    ldv.setUint16(8, 0, true); // Store
+    ldv.setUint16(10, time, true);
+    ldv.setUint16(12, date, true);
+    ldv.setUint32(14, crc, true);
+    ldv.setUint32(18, data.length, true);
+    ldv.setUint32(22, data.length, true);
+    ldv.setUint16(26, nameBytes.length, true);
+    lh.set(nameBytes, 30);
+    parts.push(lh, data);
+
+    const cd = new Uint8Array(46 + nameBytes.length);
+    const cdv = new DataView(cd.buffer);
+    cdv.setUint32(0, 0x02014b50, true);
+    cdv.setUint16(4, 20, true);
+    cdv.setUint16(6, 20, true);
+    cdv.setUint16(8, 0x0800, true);
+    cdv.setUint16(10, 0, true);
+    cdv.setUint16(12, time, true);
+    cdv.setUint16(14, date, true);
+    cdv.setUint32(16, crc, true);
+    cdv.setUint32(20, data.length, true);
+    cdv.setUint32(24, data.length, true);
+    cdv.setUint16(28, nameBytes.length, true);
+    cdv.setUint32(42, offset, true);
+    cd.set(nameBytes, 46);
+    central.push(cd);
+
+    offset += lh.length + data.length;
+  }
+  const cdSize = central.reduce((n, b) => n + b.length, 0);
+  if (offset + cdSize + 22 >= 0xffffffff) throw new Error('Archive exceeds 4 GB ZIP limit');
+  const eocd = new Uint8Array(22);
+  const edv = new DataView(eocd.buffer);
+  edv.setUint32(0, 0x06054b50, true);
+  edv.setUint16(8, entries.length, true);
+  edv.setUint16(10, entries.length, true);
+  edv.setUint32(12, cdSize, true);
+  edv.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, eocd], { type: 'application/zip' });
+}
+
+/** Read a ZIP Blob/ArrayBuffer/Uint8Array (Store & Deflate) into a Map<path, Uint8Array>. */
+export async function readZip(input) {
+  const bytes = input instanceof Uint8Array ? input : input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(await input.arrayBuffer());
+  if (bytes.length < 22) throw new Error('Invalid ZIP file');
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let eocd = -1;
+  for (let i = bytes.length - 22, min = Math.max(0, bytes.length - 65557); i >= min; i--) {
+    if (dv.getUint32(i, true) === 0x06054b50 && dv.getUint16(i + 20, true) === bytes.length - (i + 22)) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('Invalid ZIP archive (missing central directory)');
+  const total = dv.getUint16(eocd + 10, true);
+  const cdSize = dv.getUint32(eocd + 12, true);
+  const cdOff = dv.getUint32(eocd + 16, true);
+  if (cdOff + cdSize > eocd) throw new Error('Corrupt ZIP central directory');
+  const dec = new TextDecoder();
+  const out = new Map();
+  let pos = cdOff;
+  for (let i = 0; i < total; i++) {
+    if (pos + 46 > eocd || dv.getUint32(pos, true) !== 0x02014b50) throw new Error('Corrupt ZIP entry');
+    const flags = dv.getUint16(pos + 8, true);
+    const method = dv.getUint16(pos + 10, true);
+    const crc = dv.getUint32(pos + 16, true);
+    const compSize = dv.getUint32(pos + 20, true);
+    const uncompSize = dv.getUint32(pos + 24, true);
+    const nameLen = dv.getUint16(pos + 28, true);
+    const extraLen = dv.getUint16(pos + 30, true);
+    const commentLen = dv.getUint16(pos + 32, true);
+    const localOff = dv.getUint32(pos + 42, true);
+    const name = dec.decode(bytes.subarray(pos + 46, pos + 46 + nameLen)).replace(/\\/g, '/');
+    pos += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith('/')) continue;
+    if (flags & 1) throw new Error('Encrypted ZIP archives are not supported: ' + name);
+    if (localOff + 30 > cdOff || dv.getUint32(localOff, true) !== 0x04034b50) throw new Error('Corrupt local header: ' + name);
+    const lNameLen = dv.getUint16(localOff + 26, true);
+    const lExtraLen = dv.getUint16(localOff + 28, true);
+    const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    if (dataStart + compSize > cdOff) throw new Error('Truncated ZIP entry: ' + name);
+    const comp = bytes.subarray(dataStart, dataStart + compSize);
+    let data;
+    if (method === 0) data = comp.slice();
+    else if (method === 8) {
+      if (typeof DecompressionStream !== 'function') throw new Error('Deflate decompression is not supported in this environment');
+      data = new Uint8Array(await new Response(new Blob([comp]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    } else {
+      throw new Error(`Unsupported ZIP compression (${method}) for ${name}`);
+    }
+    if (data.length !== uncompSize || crc32(data) !== crc) throw new Error('CRC mismatch in ZIP entry: ' + name);
+    out.set(name, data);
+  }
+  return out;
+}
+
 
 /**
  * username + password -> { key (AES-GCM, never leaves the client), auth (sent to the server as the login secret) }.
@@ -2233,16 +2393,55 @@ export class Orto {
    * Everything decrypted as one JSON-able object (notes, events, tasks, bookmarks, contacts, secrets, file index, blog posts and,
    * unless `files: false`, file contents as base64). Plain text: keep it somewhere safe. Share links are not included.
    */
-  async exportAll({ files = true } = {}) {
+  async exportAll({ files = true, onProgress, onError } = {}) {
     this._needKey();
     const out = { format: 'orto-export', version: 1, user: this.username, exportedAt: Date.now(), collections: {}, files: {}, posts: this._space ? [] : await this._json('GET', '/c/posts') }; // a space has no public posts
     for (const coll of COLLECTIONS.filter(c => c !== 'shares')) out.collections[coll] = await this._readAll(coll);
-    if (files) await chunked(out.collections.files.filter(f => f.id), async (f) => { try { out.files[f.id] = toB64(await this.downloadFile(f.id, { meta: f })); } catch (_) {} }, 5);
-    return out; // ponytail: files go in memory as base64, stream to a ZIP if exports get huge
+    if (files) {
+      const list = out.collections.files.filter(f => f.id);
+      let done = 0;
+      await chunked(list, async (f) => {
+        try { out.files[f.id] = toB64(await this.downloadFile(f.id, { meta: f })); }
+        catch (err) { onError?.({ id: f.id, name: f.name, error: err }); }
+        finally { onProgress?.({ done: ++done, total: list.length, name: f.name }); }
+      }, 5);
+    }
+    return out; // see exportZip() for streaming files as real decrypted files in a ZIP archive
+  }
+
+  /**
+   * Export everything into a ZIP Blob containing `orto-backup.json` (metadata + all collections) and, unless `files: false`,
+   * the decrypted files under `files/<folder>/...`. Avoids Base64 overhead and keeps real files accessible.
+   */
+  async exportZip({ files = true, onProgress } = {}) {
+    const manifest = await this.exportAll({ files: false });
+    manifest.filePaths = {};
+    const entries = [];
+    const used = new Set();
+    const failed = [];
+    if (files) {
+      const list = manifest.collections.files.filter(f => f.id);
+      let done = 0;
+      await chunked(list, async (f) => {
+        try {
+          const bytes = await this.downloadFile(f.id, { meta: f });
+          const relPath = zipSafePath(f.folder ? `files/${f.folder}` : 'files', f.name, used, f.id);
+          entries.push({ name: relPath, data: bytes, mtime: f.addedAt });
+          manifest.filePaths[f.id] = relPath;
+        } catch (err) {
+          failed.push({ id: f.id, name: f.name, error: err?.message || String(err) });
+        } finally {
+          onProgress?.({ done: ++done, total: list.length, name: f.name });
+        }
+      }, 4);
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+    }
+    entries.unshift({ name: 'orto-backup.json', data: JSON.stringify(manifest, null, 2), mtime: manifest.exportedAt });
+    return { blob: buildZip(entries), fileCount: Object.keys(manifest.filePaths).length, failed, manifest };
   }
 
   /** Load an exportAll() result into this account (same souls overwrite; files with the same name, size and date are skipped). */
-  async importAll(data) {
+  async importAll(data, { readFile, onProgress } = {}) {
     this._needKey();
     if (!['orto-export', 'zenos-export'].includes(data?.format)) throw new Error('Not an Orto export');
     const done = { records: 0, posts: 0, files: 0 };
@@ -2254,13 +2453,21 @@ export class Orto {
     }
     const sig = (f) => `${f.name}|${f.size}|${f.addedAt}`; // new ids are assigned on upload, so match files by content metadata
     const have = new Set((await this.listFiles()).map(sig));
-    for (const f of data.collections?.files || []) {
-      if (!f.id || have.has(sig(f)) || !data.files?.[f.id]) continue;
-      const bytes = fromB64(data.files[f.id]);
+    const fileList = (data.collections?.files || []).filter(f => f.id && !have.has(sig(f)));
+    let fileDone = 0;
+    for (const f of fileList) {
+      let bytes = null;
+      if (data.files?.[f.id]) bytes = fromB64(data.files[f.id]);
+      else if (readFile && data.filePaths?.[f.id]) {
+        const raw = await readFile(data.filePaths[f.id]);
+        if (raw) bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+      }
+      if (!bytes) continue;
       const opts = { encrypt: f.encrypted !== false, type: f.type, thumb: f.thumb, addedAt: f.addedAt, folder: f.folder, album: f.album, playlist: f.playlist };
       if (f.chunked) await this.uploadFileChunked(bytes, f.name, opts);
       else await this.uploadFile(bytes, f.name, opts);
       done.files++;
+      onProgress?.({ done: ++fileDone, total: fileList.length, name: f.name });
     }
     const groups = (data.collections?.files || []).find((r) => r.soul === '_groups'); // empty folders and albums
     if (groups) {
@@ -2268,6 +2475,24 @@ export class Orto {
       await this.put('files', '_groups', Object.fromEntries(['folders', 'albums', 'playlists'].map((k) => [k, [...new Set([...cur[k], ...(groups[k] || [])])].sort()])));
     }
     return done;
+  }
+
+  /** Load an exportZip() archive into this account. */
+  async importZip(zipInput, { onProgress } = {}) {
+    const entries = await readZip(zipInput);
+    let manifestBytes = entries.get('orto-backup.json');
+    if (!manifestBytes) {
+      for (const [name, val] of entries) {
+        if (!name.toLowerCase().endsWith('.json')) continue;
+        try {
+          const parsed = JSON.parse(new TextDecoder().decode(val));
+          if (['orto-export', 'zenos-export'].includes(parsed?.format)) { manifestBytes = val; break; }
+        } catch (_) {}
+      }
+    }
+    if (!manifestBytes) throw new Error('Not an Orto backup ZIP (missing orto-backup.json)');
+    const data = JSON.parse(new TextDecoder().decode(manifestBytes));
+    return this.importAll(data, { readFile: (p) => entries.get(p) ?? entries.get(String(p).replace(/^\/+/, '')), onProgress });
   }
 
   // ─── Bookmarks ──────────────────────────────────────────────────────

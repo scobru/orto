@@ -6,7 +6,7 @@ import os_ from 'os';
 import path from 'path';
 import { createServer, totp } from './server.js';
 import { DatabaseSync } from 'node:sqlite';
-import { Orto, ZenOS, readShare, parseBookmarksHtml, bookmarksToHtml, parseSecretsCsv, parseVcf, contactsToVcf, generatePassword, normalizeServer, parseBlogTarget, fetchPublicBlog, toBase58 } from './orto.js';
+import { Orto, ZenOS, readShare, parseBookmarksHtml, bookmarksToHtml, parseSecretsCsv, parseVcf, contactsToVcf, generatePassword, normalizeServer, parseBlogTarget, fetchPublicBlog, toBase58, buildZip, readZip, zipSafePath } from './orto.js';
 
 const dir = fs.mkdtempSync(path.join(os_.tmpdir(), 'orto-test-'));
 const server = createServer({ dataDir: dir, webDir: dir });
@@ -331,6 +331,44 @@ assert.equal(mf.name, of.name);
 assert.deepEqual(await migrant.downloadFile(mf.id), await os.downloadFile(of.id));
 assert.equal((await migrant.importAll(dump)).files, 0, 'files not duplicated');
 await assert.rejects(migrant.importAll({}), /Not an Orto export/);
+
+console.log('12b. ZIP export / import');
+{
+  const used = new Set();
+  assert.equal(zipSafePath('Docs/../2026', 'résumé.txt', used, 'f1'), 'Docs/2026/résumé.txt');
+  assert.equal(zipSafePath('Docs/2026', 'RÉSUMÉ.txt', used, 'f2'), 'Docs/2026/RÉSUMÉ (f2).txt');
+  const zipBlob = buildZip([{ name: 'a/b/caffè.txt', data: 'ciao caffè' }, { name: 'bin.dat', data: new Uint8Array([1, 2, 3, 4]) }]);
+  const entries = await readZip(zipBlob);
+  assert.equal(new TextDecoder().decode(entries.get('a/b/caffè.txt')), 'ciao caffè');
+  assert.deepEqual(entries.get('bin.dat'), new Uint8Array([1, 2, 3, 4]));
+
+  const zSrc = await client('zip-src', 'pw-z');
+  await zSrc.writeVaultNote({ title: 'Zip note', body: 'hello zip' });
+  await zSrc.uploadFile(new TextEncoder().encode('report v1'), 'report.txt', { folder: 'Work/2026' });
+  await zSrc.uploadFile(new TextEncoder().encode('report v2'), 'report.txt', { folder: 'Work/2026' });
+  const zRes = await zSrc.exportZip();
+  assert.equal(zRes.fileCount, 2);
+  assert.equal(zRes.failed.length, 0);
+  const zEntries = await readZip(zRes.blob);
+  assert(zEntries.has('orto-backup.json'));
+  const zManifest = JSON.parse(new TextDecoder().decode(zEntries.get('orto-backup.json')));
+  assert.equal(zManifest.format, 'orto-export');
+  const zPaths = Object.values(zManifest.filePaths);
+  assert.equal(zPaths.length, 2);
+  assert(zPaths.every(p => p.startsWith('files/Work/2026/report')));
+  assert.equal(new Set(zPaths).size, 2, 'duplicate filenames get unique ZIP paths');
+
+  const zDst = await client('zip-dst', 'pw-z2');
+  const imp = await zDst.importZip(zRes.blob);
+  assert(imp.records >= 1 && imp.files === 2);
+  assert((await zDst._readAll('vault')).some(n => n.title === 'Zip note'));
+  const dstFiles = await zDst.listFiles();
+  assert.equal(dstFiles.length, 2);
+  const contents = (await Promise.all(dstFiles.map(async f => new TextDecoder().decode(await zDst.downloadFile(f.id))))).sort();
+  assert.deepEqual(contents, ['report v1', 'report v2']);
+  assert.equal((await zDst.importZip(zRes.blob)).files, 0, 'ZIP files not duplicated on re-import');
+  await assert.rejects(zDst.importZip(buildZip([{ name: 'other.txt', data: 'x' }])), /Not an Orto backup ZIP/);
+}
 
 console.log('13. Change password');
 const pwc = await client('pwc-user', 'old-pass');
