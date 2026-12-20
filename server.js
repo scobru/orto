@@ -1020,7 +1020,23 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(file
     process.exit(0);
   }
   const port = Number(process.env.PORT || 8787), host = process.env.HOST || '127.0.0.1';
-  createServer().listen(port, host, () => console.log(`Orto server on http://${host}:${port}`));
+  const srv = createServer();
+  srv.listen(port, host, () => console.log(`Orto server on http://${host}:${port}`));
+  const fnSync = settings.ORTO_FREENET_SYNC || process.env.ORTO_FREENET_SYNC; // "<user>:<64-hex secret>" (or just the secret + ORTO_FREENET_USER)
+  if (fnSync) {
+    const fs_ = await import('./freenet-sync.js'), i = fnSync.lastIndexOf(':');
+    const name = (i > 0 ? fnSync.slice(0, i) : process.env.ORTO_FREENET_USER || '').trim(), secret = (i > 0 ? fnSync.slice(i + 1) : fnSync).trim();
+    if (!/^[0-9a-fA-F]{64}$/.test(secret)) console.error('ORTO_FREENET_SYNC ignored: expected <user>:<64 hex secret>');
+    else {
+      if (fs_.loadIdentity(srv.dataDir)?.secret !== secret.toLowerCase()) fs_.createIdentity(srv.dataDir, secret);
+      let last = '';
+      const round = async () => {
+        try { const r = await srv.freenetSync(name || undefined); console.log('Freenet sync:', JSON.stringify(r)); last = ''; }
+        catch (e) { if (e.message !== last) console.warn('Freenet sync skipped:', (last = e.message)); }
+      };
+      round(); setInterval(round, Number(process.env.ORTO_FREENET_SYNC_MIN || 5) * 60000).unref();
+    }
+  }
   if (!(settings.ORTO_ADMIN_PASS || '').length) console.log('Admin panel off (set ORTO_ADMIN_PASS, min 8 chars, to use /admin)');
   if (!['', '0', 'false', undefined].includes(settings.ORTO_DEMO)) console.log('Demo account on: user demo, password demo (reset every ' + (settings.ORTO_DEMO_HOURS || 3) + ' h)');
 }
