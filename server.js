@@ -1028,7 +1028,13 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(file
     const name = (i > 0 ? fnSync.slice(0, i) : process.env.ORTO_FREENET_USER || '').trim(), secret = (i > 0 ? fnSync.slice(i + 1) : fnSync).trim();
     if (!/^[0-9a-fA-F]{64}$/.test(secret)) console.error('ORTO_FREENET_SYNC ignored: expected <user>:<64 hex secret>');
     else {
-      if (fs_.loadIdentity(srv.dataDir)?.secret !== secret.toLowerCase()) fs_.createIdentity(srv.dataDir, secret);
+      let deleg = null; // ORTO_FREENET_VISO = the browser's `orto_viso_session` JSON ({persona, appPath, cert}): sync the Viso persona's vault instead of the plain-key one
+      try { deleg = (settings.ORTO_FREENET_VISO || process.env.ORTO_FREENET_VISO) ? JSON.parse(settings.ORTO_FREENET_VISO || process.env.ORTO_FREENET_VISO) : null; } catch (_) { console.error('ORTO_FREENET_VISO ignored: not valid JSON'); }
+      let id = fs_.loadIdentity(srv.dataDir);
+      if (id?.secret !== secret.toLowerCase() || JSON.stringify(id?.deleg ?? null) !== JSON.stringify(deleg && { persona: String(deleg.persona).toLowerCase(), appPath: deleg.appPath, cert: deleg.cert })) {
+        id = fs_.createIdentity(srv.dataDir, secret);
+        try { if (deleg) fs_.setDelegation(srv.dataDir, id, deleg); } catch (e) { console.error('ORTO_FREENET_VISO ignored:', e.message); fs_.createIdentity(srv.dataDir, secret); }
+      }
       let last = '';
       const round = async () => {
         try { const r = await srv.freenetSync(name || undefined); console.log('Freenet sync:', JSON.stringify(r)); last = ''; }

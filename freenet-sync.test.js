@@ -1,4 +1,4 @@
-// node --test freenet-sync.test.js   (offline: no Freenet node needed)
+﻿// node --test freenet-sync.test.js   (offline: no Freenet node needed)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { createIdentity, loadIdentity, buildDelta, applyState, paramsHex, PUBLIC_BLOG_SALT, blogParamsHex, blogKey, buildBlogDelta, applyBlogState } from './freenet-sync.js';
+import { createIdentity, loadIdentity, buildDelta, applyState, paramsHex, PUBLIC_BLOG_SALT, blogParamsHex, blogKey, buildBlogDelta, applyBlogState, setDelegation, signRecord } from './freenet-sync.js';
 
 const mkdb = (withTombstones = true) => {
   const db = new DatabaseSync(':memory:');
@@ -97,4 +97,15 @@ test('public blog sync signs posts under blogParamsHex, merges posts & tombstone
   assert.equal(db.prepare("SELECT updated_at FROM tombstones WHERE coll='posts' AND soul='p1'").get().updated_at, 2000);
   assert.equal(JSON.parse(db.prepare("SELECT data FROM records WHERE coll='posts' AND soul='p2'").get().data).title, 'Second');
   assert.equal(db.prepare("SELECT data FROM records WHERE coll='vault' AND soul='evil'").get(), undefined);
+});
+
+test('Viso delegation: persona-owned params, cert on every record', () => {
+  const d = dir(), id = createIdentity(d);
+  const persona = 'ab'.repeat(32);
+  setDelegation(d, id, { persona, appPath: '/v1/contract/web/X/', cert: { base: 'b', challenge: `wd1.${id.pub}.n`, ts: 1, sig: 'cd'.repeat(64) } });
+  assert.ok(paramsHex(id).startsWith(persona + id.salt));
+  assert.ok(paramsHex(id).endsWith(Buffer.from('/v1/contract/web/X/').toString('hex')));
+  assert.ok(blogParamsHex(id).startsWith(persona + PUBLIC_BLOG_SALT));
+  assert.equal(signRecord(id, 'notes:a', 'x', 1).cert.challenge, `wd1.${id.pub}.n`);
+  assert.throws(() => setDelegation(d, id, { persona, appPath: '/', cert: { challenge: 'wd1.other.n' } }), /different app key/);
 });

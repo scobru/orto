@@ -13656,6 +13656,14 @@ async function syncFreenet() {
     alert('Sync failed: ' + e.message);
   }
 }
+// Console helper: exportServerSync() prints the env vars that make a server sync this Freenet login (incl. a Viso persona vault)
+window.exportServerSync = () => {
+  const sk = safeStore.getItem('orto_freenet_secret'), viso = safeStore.getItem('orto_viso_session');
+  if (!sk) return 'Sign in with a Freenet key or Viso first';
+  const text = `ORTO_FREENET_SYNC=${window.os?.username || '<user>'}:${sk}` + (viso ? `\nORTO_FREENET_VISO=${viso}` : '');
+  navigator.clipboard?.writeText(text).catch(() => {});
+  return text;
+};
   </script>
 </body>
 

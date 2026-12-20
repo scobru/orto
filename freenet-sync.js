@@ -56,20 +56,34 @@ export function createIdentity(dataDir, secretHex, salt) {
   return id;
 }
 
-export const paramsHex = (id) => id.pub + id.salt;
-export const blogParamsHex = (id) => id.pub + PUBLIC_BLOG_SALT;
-export const blogKey = (id) => toBase58(Buffer.from(id.pub, 'hex'));
+// Viso sign-in: id.deleg = { persona, appPath, cert } (what the browser keeps in `orto_viso_session`); the vault then belongs to the persona and `secret` is the app key the cert names (contracts/vault: persona || salt || app path)
+const owner = (id) => id.deleg ? id.deleg.persona + '' : id.pub;
+const tail = (id) => id.deleg ? Buffer.from(id.deleg.appPath, 'utf8').toString('hex') : '';
+export const paramsHex = (id) => owner(id) + id.salt + tail(id);
+export const blogParamsHex = (id) => owner(id) + PUBLIC_BLOG_SALT + tail(id);
+export const blogKey = (id) => toBase58(Buffer.from(owner(id), 'hex'));
+
+/** Make the stored identity a Viso delegate: `deleg` = { persona (hex), appPath, cert }, the cert must name this app key. */
+export function setDelegation(dataDir, id, deleg) {
+  if (!/^[0-9a-f]{64}$/i.test(deleg?.persona || '') || typeof deleg.appPath !== 'string' || !deleg.cert) throw new Error('Bad Viso delegation: expected { persona, appPath, cert }');
+  if (!String(deleg.cert.challenge || '').startsWith(`wd1.${id.pub}.`)) throw new Error('This Viso delegation names a different app key than the secret in ORTO_FREENET_SYNC');
+  deleg = { persona: deleg.persona.toLowerCase(), appPath: deleg.appPath, cert: deleg.cert };
+  id.deleg = deleg;
+  id.salt = crypto.createHash('sha256').update('orto-vault-v1|viso|' + deleg.persona).digest().subarray(0, 16).toString('hex');
+  saveIdentity(dataDir, id);
+  return id;
+}
 
 /** One record, signed using an already-parsed keypair and hex parameters. */
-function signWithKey(priv, pHex, key, data, updated_at, deleted = false) {
+function signWithKey(priv, pHex, key, data, updated_at, deleted = false, cert = null) {
   const sig = crypto.sign(null, Buffer.from(`orto1|${pHex}|${key}|${updated_at}|${deleted}|${data}`), priv).toString('hex');
-  return { data, updated_at, deleted, sig, cert: null };
+  return { data, updated_at, deleted, sig, cert };
 }
 
 /** One record, signed for the contract of this identity. */
 export function signRecord(id, key, data, updated_at, deleted = false) {
   const { priv } = keyFromSecret(id.secret);
-  return signWithKey(priv, paramsHex(id), key, data, updated_at, deleted);
+  return signWithKey(priv, paramsHex(id), key, data, updated_at, deleted, id.deleg?.cert ?? null);
 }
 
 const rowKey = (r) => `${r.coll}:${r.soul}`;
@@ -124,7 +138,7 @@ export function buildDelta(db, id, userId, since = id.lastPush, remote = null) {
   if (!entries.length) return null;
   const { priv } = keyFromSecret(id.secret);
   const pHex = paramsHex(id);
-  const records = Object.fromEntries(entries.map((e) => [e.k, signWithKey(priv, pHex, e.k, e.data, e.updated_at, e.deleted)]));
+  const records = Object.fromEntries(entries.map((e) => [e.k, signWithKey(priv, pHex, e.k, e.data, e.updated_at, e.deleted, id.deleg?.cert ?? null)]));
   const ts = Math.max(...entries.map((e) => e.updated_at));
   return { signed: JSON.stringify({ records, updated_at: ts }), ts, count: entries.length };
 }
@@ -229,7 +243,7 @@ export function buildBlogDelta(db, id, userId, since = id.lastBlogPush || 0, rem
   if (!entries.length) return null;
   const { priv } = keyFromSecret(id.secret);
   const pHex = blogParamsHex(id);
-  const records = Object.fromEntries(entries.map((e) => [e.k, signWithKey(priv, pHex, e.k, e.data, e.updated_at, e.deleted)]));
+  const records = Object.fromEntries(entries.map((e) => [e.k, signWithKey(priv, pHex, e.k, e.data, e.updated_at, e.deleted, id.deleg?.cert ?? null)]));
   const ts = Math.max(...entries.map((e) => e.updated_at));
   return { signed: JSON.stringify({ records, updated_at: ts }), ts, count: entries.length };
 }
