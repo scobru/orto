@@ -6,7 +6,7 @@ import os_ from 'os';
 import path from 'path';
 import { createServer, totp } from './server.js';
 import { DatabaseSync } from 'node:sqlite';
-import { Orto, ZenOS, readShare, parseBookmarksHtml, bookmarksToHtml, parseSecretsCsv, parseVcf, contactsToVcf, generatePassword, normalizeServer, parseBlogTarget, fetchPublicBlog, toBase58, buildZip, readZip, zipSafePath } from './orto.js';
+import { Orto, ZenOS, readShare, parseBookmarksHtml, bookmarksToHtml, parseSecretsCsv, parseSecretsFile, parseVcf, contactsToVcf, generatePassword, normalizeServer, parseBlogTarget, fetchPublicBlog, toBase58, buildZip, readZip, zipSafePath } from './orto.js';
 
 const dir = fs.mkdtempSync(path.join(os_.tmpdir(), 'orto-test-'));
 const server = createServer({ dataDir: dir, webDir: dir });
@@ -831,6 +831,51 @@ console.log('Password CSV import');
   const iu = await client('importer', 'pw');
   assert.deepEqual(await iu.importSecretsCsv(proton), { imported: 3, skipped: 0, failed: 0 });
   assert.deepEqual(await iu.importSecretsCsv(proton), { imported: 0, skipped: 3, failed: 0 });
+}
+
+console.log('Encrypted Proton Pass import');
+{
+  // made-up data, encrypted by OpenPGP.js with the settings Proton Pass uses; passphrase "made-up è"
+  const armored = `-----BEGIN PGP MESSAGE-----
+
+wy4ECQMIPsqfiyIKyKT/UrwJzJUQG1pWv222FR/ckv4Hl4Xk5soSArjuoKG3
+K/g90sK2AaVLVzImUM2MFP6x5lIejDc7KXqw5nBrgzW9IKRb8ZXixyUvf/+/
+9xU90qI2149MzVSlxWS/xwaV7wnvuKMweKiRMPFUEtaZxlUo1qd9j4m+PzXg
+uOhSHVlfqY0LvckXNHHl9bUG0Zr1wsri6RRUWcT/KtURGMlg3IMyeF2yBIPR
+CillfWytGRZQo1HzyTCuVz0k+flMtpVgNpoZAz9wa02+Nn4grG1UEU81qeCC
+75Aad4WaAcKGlnIYYvH4T+2x5ZzKmvl4Os5Fk5/CkD5jlvcZOD2QPkOTHFiR
+RuhjmpRlCWvuGA1ItPSKaX+S0rmgWdpC6yCBVfUMt5jDWKDQPFKhaG/9RCbE
+KoI4zq8rUQcqenM+YIF8zUicofWj+JPRpnGXueY3wqvdENVeMlSiPXC0gAzN
+Igu1e6xWrUYoJLrs6uhy9+DJB7ze78waw+GbKq3I4PGQwKju0yv/6kdMe7Zs
+OmqM5EM/aOdHjrKTQfvIjNDpTW3N0BHAuAVkbVOT+LXj8jrHD66AmP9XRcCJ
+FK/kiiMxDLhvhnllYpSv9PBZRS+Q+IAcJvWDd2XE+okTfrBjGu53T3ajlIxD
+qkb/nVvChV1FofoFETTEI9SHO7h4crhOCoOIUVftqddV+yM/f/X+UR2SEz21
+zYMNwS6lbCmo6Ax1Ce2IY6HTSHE9QtqtPSId+tIOj3HxiiD9n6D6hz59KXm/
+yKfuNqGPTVw4ZpZoCHoDY31EqI5d32nFKQpd/eteO/vtSxLhHuv4ZOpKSgBQ
+NpJnH3DXeG+QnCqX60paryF+tXVLc+mLlveiqda7J/VfBMyhUThQ9K93hJbC
+OTDt9qfbqdv1n5ZC5p4G3G15ssDG9NtJ+qbLCp4602qcZxCdYdeezspwcVlP
+3/FzkVnyUQC4B11bpo6s4WH3WUgUVJ58b55nxE9n3oxQJrH+ZIle7XNwc4nL
+sD5QK+8aj4KrP3/3GqB1ivrPY05n4pFgjBN8HNK//8tVW3Wv0eNS4KhDUfq5
+ixGIZpJQINEV5S2oTtOkebQPe3+EqZynhnpes5JKl/IMev9CzNUU5lsrHl2L
+ZXJQZe4ogW73nc9sNIe5EHwEHzdcYSQQjIz915n1dQc02U7Wpc3/CfsvQ6U8
+4e5Pa2JcjLWqV5iRkAzWvz5+HPECr73au0dwioHj3LboIYmt2g==
+=lwQe
+-----END PGP MESSAGE-----`;
+  const zip = new Uint8Array(await buildZip([{ name: 'Proton Pass/data.pgp', data: armored }]).arrayBuffer());
+  const passphrase = 'made-up è';
+  const items = await parseSecretsFile(zip, { passphrase });
+  assert.deepEqual(items.map(s => [s.name, s.kind, s.secret, s.trash]), [['Site', 'password', 'p"w,1è', false], ['Site (TOTP)', 'api', 'otpauth://totp/x?secret=ABC', false],
+    ['Site (fields)', 'note', 'PIN: 9911', false], ['Card', 'note', 'number: 4111\npin: 0000', false], ['Old', 'password', 'gone', true]]);
+  assert.equal(items[0].notes, 'memo\nEmail: me@a.example');
+  assert.deepEqual(items[0].tags, ['Work']);
+  assert.deepEqual(await parseSecretsFile(new TextEncoder().encode(armored), { passphrase }), items);
+  await assert.rejects(parseSecretsFile(zip), { code: 'PASSPHRASE_REQUIRED' });
+  await assert.rejects(parseSecretsFile(zip, { passphrase: 'nope' }), /Wrong passphrase/);
+  const iu = await client('importer-pgp', 'pw');
+  assert.deepEqual(await iu.importSecretsFile(zip, { passphrase }), { imported: 5, skipped: 0, failed: 0 });
+  assert.deepEqual(await iu.importSecretsFile(zip, { passphrase }), { imported: 0, skipped: 5, failed: 0 });
+  assert.equal((await iu.readSecrets()).length, 4); // the trashed one stays in the trash
+  assert.match(fs.readFileSync('web/index.html', 'utf8'), /Object\.assign\(window, \{[^}]*\bsecImport\b/, 'the Import button calls secImport from an inline handler');
 }
 
 console.log('Docs in step with the CLI');

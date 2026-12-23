@@ -4979,8 +4979,8 @@
           <select id="sec-kind" onchange="secKind(this.value)">
             <option value="">All</option><option value="password">Passwords</option><option value="api">API keys</option><option value="note">Notes</option>
           </select>
-<button class="cal-btn" onclick="document.getElementById('sec-file').click()" title="CSV export from 1Password, Proton Pass, Bitwarden, LastPass, Chrome or Firefox"><i class="ti ti-upload"></i> Import</button>
-          <input type="file" id="sec-file" accept=".csv,text/csv" class="hidden" onchange="secImport(this)">
+<button class="cal-btn" onclick="document.getElementById('sec-file').click()" title="CSV export from 1Password, Proton Pass, Bitwarden, LastPass, Chrome or Firefox, or a Proton Pass ZIP / PGP export"><i class="ti ti-upload"></i> Import</button>
+          <input type="file" id="sec-file" accept=".csv,.zip,.pgp,.json,text/csv,application/zip" class="hidden" onchange="secImport(this)">
 <button class="cal-btn" onclick="loadDemo('secrets')" title="Add a few example entries (safe to click twice)"><i class="ti ti-sparkles"></i> Examples</button>
           <button class="cal-btn primary" onclick="secEdit()"><i class="ti ti-plus"></i> Add</button>
         </div>
@@ -10296,10 +10296,28 @@ print("Welcome to Orto!")
     async function secImport(input) {
       const file = input.files[0]; input.value = '';
       if (!file) return;
-      showToast('Encrypting passwords…');
+      const run = async (bytes, passphrase) => {
+        showToast('Encrypting passwords…');
+        const r = await os.importSecretsFile(bytes, { passphrase });
+        showToast('Imported ' + r.imported + (r.skipped ? ', ' + r.skipped + ' already here' : '') + (r.failed ? ', ' + r.failed + ' failed' : '') + (passphrase ? '' : '. Now delete the export file: it is not encrypted.'));
+      };
       try {
-        const r = await os.importSecretsCsv(await file.text());
-        showToast('Imported ' + r.imported + (r.skipped ? ', ' + r.skipped + ' already here' : '') + (r.failed ? ', ' + r.failed + ' failed' : '') + '. Now delete the CSV: it is not encrypted.');
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        try { await run(bytes); } catch (e) {
+          if (e.code !== 'PASSPHRASE_REQUIRED') throw e;
+          const bg = modal(`<label>Passphrase of this export<input type="password" id="sec-i-pass" autocomplete="off"></label>
+            <div class="cal-actions"><button class="cal-btn" id="sec-i-cancel">Cancel</button><button class="cal-btn primary" id="sec-i-ok">Import</button></div>`);
+          const input = document.getElementById('sec-i-pass'), ok = document.getElementById('sec-i-ok');
+          document.getElementById('sec-i-cancel').onclick = () => bg.remove();
+          ok.onclick = async () => {
+            if (!input.value) return showToast('Passphrase is required');
+            ok.disabled = true;
+            try { await run(bytes, input.value); bg.remove(); } catch (e) { showToast(e.message); }
+            ok.disabled = false;
+          };
+          input.onkeydown = (e) => { if (e.key === 'Enter') ok.click(); };
+          input.focus();
+        }
       } catch (e) { showToast(e.message); }
     }
     function ctExport() {
@@ -10494,7 +10512,7 @@ print("Welcome to Orto!")
       copy: async (soul) => { try { await navigator.clipboard.writeText(secrets[soul].secret); showToast('Copied. Clear your clipboard when done'); } catch (_) { showToast('Copy not allowed here: use Show'); } },
       del: secDelete
     });
-    Object.assign(window, { openContacts, ctSearch, ctEdit, ctImport, ctExport, ctDelete, ctRestore, ctDeleteForever, openSecrets, secSearch, secKind, secEdit, secDelete, secRestore, secDeleteForever });
+    Object.assign(window, { openContacts, ctSearch, ctEdit, ctImport, ctExport, ctDelete, ctRestore, ctDeleteForever, openSecrets, secSearch, secKind, secImport, secEdit, secDelete, secRestore, secDeleteForever });
 
 
     // Feeds — RSS/Atom you follow. The list (feeds collection) is encrypted like everything else; articles are fetched live through the
