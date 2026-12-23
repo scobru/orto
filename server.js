@@ -488,7 +488,14 @@ export function createServer(opts = {}) {
     }
 
     if (a === 'freenet-sync' && req.method === 'POST') {
-      return json(200, await server.freenetSync(u.name));
+      if (!(await import('./freenet-sync.js')).loadIdentity(dataDir)) throw new HttpError(409, 'Freenet is not set up on this server (see "Server-side Freenet Sync" in the README)');
+      // the server has one Freenet vault: with several accounts only the configured one may use it, or their records would mix
+      const conf = env.ORTO_FREENET_SYNC || '', owner = (conf.includes(':') ? conf.slice(0, conf.lastIndexOf(':')) : env.ORTO_FREENET_USER || '').trim().toLowerCase();
+      if (owner ? u.name !== owner : db.prepare("SELECT COUNT(*) AS n FROM users WHERE name NOT LIKE '~%'").get().n > 1) throw new HttpError(403, 'The Freenet vault of this server belongs to another account');
+      try { return json(200, await server.freenetSync(u.name)); } catch (e) {
+        console.error('Freenet sync failed:', e.message);
+        throw new HttpError(502, 'Could not reach Freenet: check that the node is running (details in the server log)');
+      }
     }
 
     if (a === 'keys') { // the user's ECDH key pair for shared spaces: public in clear, private sealed with their own key (created by the client at login)
