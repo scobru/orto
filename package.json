@@ -1,6 +1,6 @@
 {
   "name": "orto",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Self-hosted Orto: encrypted notes, calendar, tasks, bookmarks, contacts, secrets, files and blog on a single SQLite file",
   "type": "module",
   "main": "orto.js",

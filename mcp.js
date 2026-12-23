@@ -197,7 +197,7 @@ async function handle(msg) {
   const { id, method, params } = msg;
   if (id === undefined) return; // notifications (initialized, cancelled): nothing to answer
   try {
-    if (method === 'initialize') return send({ id, result: { protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: 'orto', version: '0.4.0' } } });
+    if (method === 'initialize') return send({ id, result: { protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: 'orto', version: '0.4.1' } } });
     if (method === 'ping') return send({ id, result: {} });
     if (method === 'tools/list') return send({ id, result: { tools: list } });
     if (method === 'tools/call') {
