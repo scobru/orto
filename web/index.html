@@ -5182,7 +5182,7 @@
               </div>
               <div style="display:flex;gap:8px;">
                 <button class="cal-btn" onclick="restoreActiveNote()"><i class="ti ti-rotate-clockwise"></i> Restore Note</button>
-                <button class="cal-btn" style="color:var(--bear-red);border-color:var(--bear-red);" onclick="deleteActiveNoteForever()"><i class="ti ti-trash-x"></i> Delete Forever</button>
+                <button class="cal-btn" style="color:var(--bear-red);border-color:var(--bear-red);" onclick="deleteActiveNote()"><i class="ti ti-trash-x"></i> Delete Forever</button>
               </div>
             </div>
             <!-- Large Editable Title -->
@@ -9261,6 +9261,7 @@ print("Welcome to Orto!")
     window.selectNote = selectNote;
     window.saveActiveNote = saveActiveNote;
     window.deleteActiveNote = deleteActiveNote;
+    window.restoreActiveNote = restoreActiveNote;
     window.setFilter = setFilter;
     window.selectFilterAndClose = selectFilterAndClose;
     window.promptNewTag = promptNewTag;
@@ -11804,7 +11805,7 @@ ${codes}
     window.serverConfig = serverConfig;
     Object.assign(window, { openGarden, openMedia, mediaTabSet, mediaSearch, mediaPlay, suggestTagsForNote, suggestEmojiForNote, openFiles, filesUpload, filesDownload, filesDownloadZip, filesDelete, filesShare, filesPick, noteAttach, filesNewGroup, filesRenameGroup, filesDeleteGroup, filesMove, photoOpen, shareNoteLink, openSettings, openSpaces, copyToSpace });
 
-    Object.assign(window, { openBookmarks, bmSearch, bmPickFolder, bmAdd, bmImport, bmDelete, bmEdit, bmRenameFolder, bmDeleteFolder, bmExport });
+    Object.assign(window, { openBookmarks, bmShowMore, bmSearch, bmPickFolder, bmAdd, bmImport, bmDelete, bmEdit, bmRenameFolder, bmDeleteFolder, bmExport });
 
     // ═══════════════════════════════════════════════════════════════
     // Tasks & Kanban — E2EE Kanban board at tasks collection
@@ -13731,16 +13732,15 @@ ${codes}
     }
 // Sync Orto server ↔ Freenet (the server uses the logged-in user, no key in the request)
 async function syncFreenet() {
-  if (!window.os) return alert('Log in first');
+  if (!os) return showToast('Log in first');
+  if (os.mode === 'freenet') return showToast('Freenet mode syncs on its own');
+  showToast('Syncing with Freenet…');
   try {
-    const res = await fetch('/api/freenet-sync', { method: 'POST' });
-    const data = await res.json();
-    if (res.ok) alert('Freenet sync complete: ' + JSON.stringify(data));
-    else alert('Error syncing: ' + (data.error || res.statusText));
-  } catch (e) {
-    alert('Sync failed: ' + e.message);
-  }
+    const r = await os._json('POST', '/freenet-sync');
+    showToast(`Freenet sync complete: ${r.pulled} received, ${r.pushed} sent`);
+  } catch (e) { showToast('Freenet sync failed: ' + e.message); }
 }
+window.syncFreenet = syncFreenet;
 // Console helper: exportServerSync() prints the env vars that make a server sync this Freenet login (incl. a Viso persona vault)
 window.exportServerSync = () => {
   const sk = safeStore.getItem('orto_freenet_secret'), viso = safeStore.getItem('orto_viso_session');

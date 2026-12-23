@@ -875,7 +875,28 @@ ZXJQZe4ogW73nc9sNIe5EHwEHzdcYSQQjIz915n1dQc02U7Wpc3/CfsvQ6U8
   assert.deepEqual(await iu.importSecretsFile(zip, { passphrase }), { imported: 5, skipped: 0, failed: 0 });
   assert.deepEqual(await iu.importSecretsFile(zip, { passphrase }), { imported: 0, skipped: 5, failed: 0 });
   assert.equal((await iu.readSecrets()).length, 4); // the trashed one stays in the trash
-  assert.match(fs.readFileSync('web/index.html', 'utf8'), /Object\.assign\(window, \{[^}]*\bsecImport\b/, 'the Import button calls secImport from an inline handler');
+}
+
+console.log('Freenet sync button');
+{
+  const { createIdentity, identityFile } = await import('./freenet-sync.js');
+  const fu = await client('fnsync', 'pw');
+  await assert.rejects(fu._json('POST', '/freenet-sync'), { status: 409 }); // no identity on this server
+  createIdentity(dir);
+  await assert.rejects(fu._json('POST', '/freenet-sync'), { status: 403 }); // several accounts, one vault: never mix them
+  fs.rmSync(identityFile(dir));
+}
+
+console.log('Inline handlers of the web app');
+{ // index.html is a module: a function is only reachable from onclick="..." if it is put on window
+  const html = fs.readFileSync('web/index.html', 'utf8');
+  const classic = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join('\n');
+  const exposed = new Set([...html.matchAll(/window\.(\w+) = /g), ...classic.matchAll(/function (\w+)\(/g)].map((m) => m[1]));
+  for (const [, names] of html.matchAll(/Object\.assign\(window, \{([^}]*)\}/g)) for (const n of names.match(/\w+/g)) exposed.add(n);
+  const used = new Set([...html.matchAll(/\son[a-z]+="([^"]*)"/g)].flatMap((m) => [...m[1].replace(/\$\{[^}]*\}/g, '').matchAll(/(?<![.\w$])([a-zA-Z_]\w*)\(/g)].map((x) => x[1])));
+  for (const n of ['if', 'confirm', 'alert', 'prompt', 'decodeURIComponent']) used.delete(n);
+  assert(used.size > 50);
+  assert.deepEqual([...used].filter((n) => !exposed.has(n)), [], 'inline handlers calling functions that are not on window');
 }
 
 console.log('Docs in step with the CLI');
