@@ -127,6 +127,25 @@ function parseCsv(text) {
   return rows;
 }
 
+/** One login/note row -> writeSecret() inputs, see parseSecretsCsv. */
+function secretsFromRow(r) {
+  const pick = (...names) => names.map(n => r[n]).find(Boolean) || '';
+  const url = pick('url', 'login_uri').replace(/^http:\/\/sn$/, ''); // LastPass marks secure notes with http://sn
+  const notes = pick('notes', 'note', 'extra');
+  const password = pick('password', 'login_password');
+  const user = pick('username', 'login_username'), email = pick('email');
+  const name = pick('name', 'title') || url.replace(/^\w+:\/\/(www\.)?/, '').split('/')[0] || user || email || 'Imported';
+  const base = { name, username: user || email, url, tags: pick('tags', 'vault', 'folder', 'grouping').split(/[,;]/).map(t => t.trim()).filter(Boolean) };
+  const extraNotes = user && email && user !== email ? [notes, 'Email: ' + email].filter(Boolean).join('\n') : notes;
+  const out = [];
+  if (password) out.push({ ...base, kind: 'password', secret: password, notes: extraNotes });
+  else if (notes) out.push({ ...base, kind: 'note', secret: notes });
+  const totp = pick('totp', 'otpauth', 'login_totp');
+  if (totp) out.push({ ...base, name: name + ' (TOTP)', kind: 'api', secret: totp });
+  if (r.fields) out.push({ ...base, name: name + ' (fields)', kind: 'note', secret: r.fields });
+  return out;
+}
+
 /**
  * Parse a password manager CSV export (1Password, Proton Pass, Bitwarden, LastPass, Chrome / Brave, Firefox).
  * Returns writeSecret() inputs. TOTP seeds and custom fields become their own records, so they stay hidden
@@ -136,24 +155,119 @@ export function parseSecretsCsv(text) {
   const [head = [], ...rows] = parseCsv(text);
   const keys = head.map(h => h.trim().toLowerCase());
   if (!keys.some(k => k === 'password' || k === 'login_password')) throw new Error('Not a password CSV: no "password" column.');
-  const out = [];
-  for (const row of rows) {
-    const r = Object.fromEntries(keys.map((k, i) => [k, row[i] || '']));
-    const pick = (...names) => names.map(n => r[n]).find(Boolean) || '';
-    const url = pick('url', 'login_uri').replace(/^http:\/\/sn$/, ''); // LastPass marks secure notes with http://sn
-    const notes = pick('notes', 'note', 'extra');
-    const password = pick('password', 'login_password');
-    const user = pick('username', 'login_username'), email = pick('email');
-    const name = pick('name', 'title') || url.replace(/^\w+:\/\/(www\.)?/, '').split('/')[0] || user || email || 'Imported';
-    const base = { name, username: user || email, url, tags: pick('tags', 'vault', 'folder', 'grouping').split(/[,;]/).map(t => t.trim()).filter(Boolean) };
-    const extraNotes = user && email && user !== email ? [notes, 'Email: ' + email].filter(Boolean).join('\n') : notes;
-    if (password) out.push({ ...base, kind: 'password', secret: password, notes: extraNotes });
-    else if (notes) out.push({ ...base, kind: 'note', secret: notes });
-    const totp = pick('totp', 'otpauth', 'login_totp');
-    if (totp) out.push({ ...base, name: name + ' (TOTP)', kind: 'api', secret: totp });
-    if (r.fields) out.push({ ...base, name: name + ' (fields)', kind: 'note', secret: r.fields });
+  return rows.flatMap(row => secretsFromRow(Object.fromEntries(keys.map((k, i) => [k, row[i] || '']))));
+}
+
+/** Parse the data.json of a Proton Pass export. Same output as parseSecretsCsv, plus custom fields, SSH keys and the trash state. */
+function parseProtonPass(text) {
+  const { vaults } = JSON.parse(text);
+  if (!vaults || typeof vaults !== 'object') throw new Error('Not a Proton Pass export: no vaults.');
+  const lines = (v, label = '') => {
+    if (Array.isArray(v)) return v.flatMap(x => lines(x, label));
+    if (v && typeof v === 'object') {
+      if ('fieldName' in v) return Object.values(v.data || {}).filter(Boolean).map(x => v.fieldName + ': ' + (typeof x === 'object' ? JSON.stringify(x) : x));
+      return Object.entries(v).flatMap(([k, x]) => lines(x, k));
+    }
+    return v ? [label + ': ' + v] : [];
+  };
+  return Object.values(vaults).flatMap(vault => (vault.items || []).flatMap(({ data, aliasEmail, state }) => {
+    const { type, metadata = {}, extraFields = [] } = data, c = data.content || {};
+    const row = { name: metadata.name, note: metadata.note, vault: vault.name };
+    if (type === 'login') {
+      Object.assign(row, { url: (c.urls || []).join(', '), email: c.itemEmail ?? c.username, username: c.itemUsername, password: c.password, totp: c.totpUri, fields: lines(extraFields).join('\n') });
+    } else if (type === 'wifi') {
+      Object.assign(row, { username: c.ssid, password: c.password, fields: lines([c.sections, extraFields]).join('\n') });
+    } else {
+      const { cardType, ...rest } = c; // a bare enum number
+      row.email = aliasEmail;
+      row.note = [...lines([rest, extraFields]), metadata.note].filter(Boolean).join('\n');
+    }
+    return secretsFromRow(row).map(s => ({ ...s, trash: state === 2 }));
+  }));
+}
+
+// ─── OpenPGP, only what a passphrase-encrypted Proton Pass export needs (RFC 9580: SKESK v4, iterated S2K, AES-CFB, SEIPD v1) ───
+const PGP_HASH = { 8: 'SHA-256', 9: 'SHA-384', 10: 'SHA-512' }, PGP_AES = { 7: 16, 8: 24, 9: 32 };
+
+function* pgpPackets(b) {
+  for (let p = 0; p < b.length;) {
+    const h = b[p++], parts = [];
+    if (!(h & 0x80)) throw new Error('Damaged PGP file.');
+    const isNew = h & 0x40, tag = isNew ? h & 0x3f : (h >> 2) & 15;
+    for (let more = true; more;) {
+      let len; more = false;
+      const be = (n) => { let v = 0; while (n--) v = v * 256 + b[p++]; return v; };
+      if (!isNew) len = (h & 3) === 3 ? b.length - p : be(1 << (h & 3));
+      else if ((len = b[p++]) >= 192 && len < 224) len = ((len - 192) << 8) + b[p++] + 192;
+      else if (len === 255) len = be(4);
+      else if (len >= 224) { len = 2 ** (len & 31); more = true; } // partial length: another chunk follows
+      if (!(p + len <= b.length)) throw new Error('Damaged PGP file.');
+      parts.push(b.subarray(p, p += len));
+    }
+    yield { tag, body: concatBytes(...parts) };
+  }
+}
+
+/** AES-CFB with a zero IV. WebCrypto has no CFB: one zero block in CTR mode is E(counter), the block cipher CFB needs. */
+async function pgpCfbDecrypt(rawKey, data) {
+  const key = await crypto.subtle.importKey('raw', rawKey, 'AES-CTR', false, ['encrypt']);
+  const out = data.slice(), zero = new Uint8Array(16);
+  const block = async (i) => {
+    const counter = i ? data.subarray(i - 16, i) : zero;
+    const e = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CTR', counter, length: 64 }, key, zero));
+    for (let j = 0; j < 16 && i + j < out.length; j++) out[i + j] ^= e[j];
+  };
+  for (let i = 0; i < data.length; i += 16 * 1024) {
+    const batch = [];
+    for (let k = i; k < Math.min(data.length, i + 16 * 1024); k += 16) batch.push(block(k));
+    await Promise.all(batch);
   }
   return out;
+}
+
+/** Armored OpenPGP message + passphrase -> the bytes inside. */
+async function pgpDecrypt(armored, passphrase) {
+  const body = /-----BEGIN PGP MESSAGE-----\r?\n(?:[^\r\n]+\r?\n)*\s*?\r?\n([A-Za-z0-9+/=\s]+?)(?:\r?\n=[A-Za-z0-9+/]{4})?\s*-----END PGP MESSAGE-----/.exec(armored);
+  if (!body) throw new Error('Damaged PGP file.');
+  const packets = [...pgpPackets(fromB64(body[1].replace(/\s/g, '')))];
+  const sk = packets.find(p => p.tag === 3)?.body, enc = packets.find(p => p.tag === 18)?.body;
+  if (!sk || !enc || sk[0] !== 4 || !PGP_AES[sk[1]] || sk[2] !== 3 || !PGP_HASH[sk[3]] || enc[0] !== 1) throw new Error('This kind of PGP encryption is not supported.');
+  const salted = new Uint8Array([...sk.subarray(4, 12), ...new TextEncoder().encode(passphrase)]);
+  const feed = new Uint8Array(Math.max(salted.length, (16 + (sk[12] & 15)) << ((sk[12] >> 4) + 6)));
+  feed.set(salted);
+  for (let n = salted.length; n < feed.length; n *= 2) feed.copyWithin(n, 0, Math.min(n, feed.length - n));
+  let algo = sk[1], key = new Uint8Array(await crypto.subtle.digest(PGP_HASH[sk[3]], feed)).slice(0, PGP_AES[algo]);
+  if (sk.length > 13) { // the passphrase wraps a session key
+    const s = await pgpCfbDecrypt(key, sk.subarray(13));
+    algo = s[0]; key = s.slice(1);
+  }
+  const wrong = () => new Error('Wrong passphrase, or a damaged file.');
+  if (key.length !== PGP_AES[algo]) throw wrong();
+  const plain = await pgpCfbDecrypt(key, enc.subarray(1));
+  const sha1 = new Uint8Array(await crypto.subtle.digest('SHA-1', plain.subarray(0, -20)));
+  if (plain.length < 40 || !sha1.every((x, i) => x === plain[plain.length - 20 + i])) throw wrong();
+  const lit = pgpPackets(plain.subarray(18, -22)).next().value;
+  if (lit?.tag !== 11) throw new Error('This kind of PGP encryption is not supported.');
+  return lit.body.slice(6 + lit.body[1]); // format, name length, name, date
+}
+
+/**
+ * Parse any supported password export: a CSV, or a Proton Pass ZIP / PGP / JSON export. Bytes in, writeSecret() inputs out.
+ * An encrypted export without `passphrase` throws an error with code 'PASSPHRASE_REQUIRED'.
+ */
+export async function parseSecretsFile(bytes, { passphrase = '' } = {}) {
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] < 5) {
+    const files = await readZip(bytes);
+    const name = ['data.pgp', 'data.json'].map(n => [...files.keys()].find(k => k === n || k.endsWith('/' + n))).find(Boolean);
+    if (!name) throw new Error('Not a Proton Pass export: no data.pgp or data.json in the ZIP.');
+    return parseSecretsFile(files.get(name), { passphrase });
+  }
+  const text = new TextDecoder().decode(bytes).trimStart();
+  if (text.startsWith('-----BEGIN PGP MESSAGE-----')) {
+    if (!passphrase) throw Object.assign(new Error('This export is encrypted: its passphrase is required.'), { code: 'PASSPHRASE_REQUIRED' });
+    return parseSecretsFile(await pgpDecrypt(text, passphrase));
+  }
+  return text.startsWith('{') ? parseProtonPass(text) : parseSecretsCsv(text);
 }
 
 /** Random password from the platform CSPRNG. `symbols:false` for sites that reject them. */
@@ -445,7 +559,7 @@ const ECDH = { name: 'ECDH', namedCurve: 'P-256' };
 const KEM_EK_LEN = 1184;
 const KEM_CT_LEN = 1088;
 const WRAP_V2_INFO = new TextEncoder().encode('orto-space-wrap-v2');
-const concatBytes = (a, b) => { const out = new Uint8Array(a.length + b.length); out.set(a, 0); out.set(b, a.length); return out; };
+const concatBytes = (...parts) => { const out = new Uint8Array(parts.reduce((n, x) => n + x.length, 0)); let at = 0; for (const x of parts) { out.set(x, at); at += x.length; } return out; };
 const parsePub = (pub) => {
   const s = String(pub ?? '');
   if (s.startsWith('pq1.')) {
@@ -2626,10 +2740,12 @@ export class Orto {
   }
 
   /** Import a password manager CSV. Entries already here (same name, username, url and value) are skipped, trashed ones too. */
-  async importSecretsCsv(text) {
+  async importSecretsCsv(text) { return this._importSecrets(parseSecretsCsv(text)); }
+  /** Same for any supported export file, as bytes: see parseSecretsFile. */
+  async importSecretsFile(bytes, opts) { return this._importSecrets(await parseSecretsFile(bytes, opts)); }
+  async _importSecrets(items) {
     const key = s => JSON.stringify([s.name.trim(), s.username, s.url, s.secret]);
     const seen = new Set((await this.readSecrets({ includeTrash: true })).map(key));
-    const items = parseSecretsCsv(text);
     const fresh = items.filter(s => !seen.has(key(s)) && seen.add(key(s)));
     const results = [];
     for (let i = 0; i < fresh.length; i += 100) results.push(...await Promise.allSettled(fresh.slice(i, i + 100).map(s => this.writeSecret(s))));

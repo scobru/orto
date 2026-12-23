@@ -319,7 +319,7 @@ Usage:
   node cli.js secret-add      [--user <user> --pass <pass>] --name <name> (--secret <value> | --secret-stdin | --generate [--length 24] [--no-symbols]) [--kind password|api|note] [--username <u>] [--url <url>] [--notes <text>] [--tags <a,b>] [--soul <soul>]
   node cli.js secret-get      [--user <user> --pass <pass>] --soul <soul>        # prints the secret value
   node cli.js secret-read     [--user <user> --pass <pass>] [--query <q>] [--kind <kind>] [--tag <tag>] [--reveal] [--table] [--count]
-  node cli.js secrets-import  [--user <user> --pass <pass>] --file <export.csv>   # 1Password, Proton Pass, Bitwarden, LastPass, Chrome, Firefox
+  node cli.js secrets-import  [--user <user> --pass <pass>] --file <export> [--passphrase <p>]   # CSV from 1Password, Proton Pass, Bitwarden, LastPass, Chrome, Firefox; or a Proton Pass .zip / .pgp (--passphrase, or ORTO_IMPORT_PASSPHRASE, if encrypted)
   node cli.js secret-delete   [--user <user> --pass <pass>] --soul <soul>
   node cli.js secret-generate [--length 24] [--no-symbols]                        # no login needed
 
@@ -931,7 +931,7 @@ Backend & Server (all commands):
       if (!flags.file) throw new Error('--file is required.');
       const { user, pass } = requireCredentials();
       await os.login(user, pass, { otp });
-      console.log(JSON.stringify(await os.importSecretsCsv(fs.readFileSync(flags.file, 'utf8')), null, 2));
+      console.log(JSON.stringify(await os.importSecretsFile(fs.readFileSync(flags.file), { passphrase: str(flags.passphrase) || ev('IMPORT_PASSPHRASE') }), null, 2));
       safeExit(0);
       break;
     }
