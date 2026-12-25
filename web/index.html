@@ -6917,9 +6917,9 @@
         if (p1.length < 8) return alert('Use at least 8 characters. Nothing changed.');
         if (p1 !== prompt('Repeat the new password:')) return alert('Passwords do not match. Nothing changed.');
         showToast('Re-encrypting everything…');
-        await r.changePassword(p1);
+        const { warning } = await r.changePassword(p1);
         r.close();
-        alert('Password changed. Your old recovery key no longer works: sign in, then download the new one from Settings.');
+        alert((warning ? warning + '\n\n' : '') + 'Password changed. Your old recovery key no longer works: sign in, then download the new one from Settings.');
         document.getElementById('user-input').value = name;
         document.getElementById('pass-input').value = '';
       } catch (e) { alert('Recovery failed: ' + e.message + (e.status ? '' : ' (nothing is lost: you can retry)')); }
@@ -11529,12 +11529,12 @@ print("Welcome to Orto!")
         if (!confirm('Change the password now? If you forget the new one, the data cannot be recovered.')) return;
         $('st-pw').disabled = true; showToast('Re-encrypting everything…');
         try {
-          await root.changePassword(p1);
+          const { warning } = await root.changePassword(p1);
           if (!os._space) Object.assign(os, { key: root.key, _auth: root._auth });
           for (const c of [bmCache, notesCache, calCache, tasksCache, projectsCache]) { try { c.reset(); } catch (_) {} }
           mediaParams.clear();
           try { if (hasServiceWorker()) navigator.serviceWorker.controller?.postMessage({ type: 'orto-media-clear' }); } catch (_) {}
-          showToast('Password changed: download your new recovery key'); closeModal();
+          showToast(warning || 'Password changed: download your new recovery key'); closeModal();
         }
         catch (e) { showToast(e.message + ' (nothing is lost: you can retry with the same new password)'); $('st-pw').disabled = false; }
       };

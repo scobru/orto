@@ -182,7 +182,7 @@ export function createServer(opts = {}) {
     userByName: db.prepare('SELECT * FROM users WHERE name = ?'),
     addUser: db.prepare('INSERT INTO users (name, auth_hash, created_at) VALUES (?, ?, ?)'),
     addSession: db.prepare('INSERT INTO sessions VALUES (?, ?, ?)'),
-    session: db.prepare('SELECT s.user_id, s.expires, u.name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?'),
+    session: db.prepare('SELECT s.user_id, s.expires, s.token_hash, u.name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?'),
     list: db.prepare('SELECT soul, data, updated_at FROM records WHERE user_id = ? AND coll = ?'),
     get: db.prepare('SELECT soul, data, updated_at FROM records WHERE user_id = ? AND coll = ? AND soul = ?'),
     put: db.prepare('INSERT INTO records VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id, coll, soul) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at'),
@@ -238,6 +238,11 @@ export function createServer(opts = {}) {
       try { r.end(); } catch (_) {}
     }
     if (!set.size) listeners.delete(uid);
+  };
+  /** End every session of a user (but `keep`, a token hash) and its open live streams, those on shared spaces included. */
+  const signOut = (uid, keep = '') => {
+    q.dropSessions.run(uid, keep);
+    for (const id of [...listeners.keys()]) closeListeners(id, (r) => r._actorId === uid && r._session !== keep);
   };
 
   // ponytail: in-memory login throttle, resets on restart; put a reverse proxy rate limit in front for more
@@ -389,7 +394,7 @@ export function createServer(opts = {}) {
       const targetName = String(c).toLowerCase();
       const user = q.userByName.get(targetName);
       if (!user || user.name.startsWith('~')) throw new HttpError(404, 'Unknown user');
-      if (d === 'logout' && req.method === 'POST') { q.dropSessions.run(user.id, ''); closeListeners(user.id); return json(200, { name: targetName, loggedOut: true }); }
+      if (d === 'logout' && req.method === 'POST') { signOut(user.id); return json(200, { name: targetName, loggedOut: true }); }
       if (!d && req.method === 'DELETE') { // data is end-to-end encrypted: there is no password reset, only removal
         const owned = db.prepare("SELECT space_id FROM members WHERE user_id = ? AND role = 'owner'").all(user.id);
         for (const m of owned) dropSpace(m.space_id); // the spaces they own go with them
@@ -400,7 +405,7 @@ export function createServer(opts = {}) {
           db.exec('COMMIT');
         } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} throw e; }
         fs.rmSync(path.join(filesDir, String(user.id)), { recursive: true, force: true });
-        closeListeners(user.id);
+        signOut(user.id);
         return json(200, { name: targetName, deleted: true });
       }
     }
@@ -466,7 +471,7 @@ export function createServer(opts = {}) {
     if (a === 'admin') return admin(req, json, b, c, parts[3]);
 
     let u = authed(req);
-    const actorId = u.user_id;
+    const actorId = u.user_id, session = u.token_hash;
 
     if (demoOn && u.name === DEMO.user) { // the demo account is public: no sharing, no public posts, no password change, bounded size
       const off = (a === 'password') || (a === 'sync' && req.method !== 'GET') || (a === '2fa') || (a === 'feed') || (a === 'sp') || (a === 'keys' && req.method !== 'GET') || (a === 's' && req.method !== 'GET') || (a === 'c' && b === 'posts' && req.method !== 'GET');
@@ -606,7 +611,7 @@ export function createServer(opts = {}) {
 
     if (a === 'events') { // live updates of the user's own collections (SSE)
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-      res._actorId = actorId;
+      res._actorId = actorId; res._session = session;
       res.write(': ok\n\n');
       let set = listeners.get(u.user_id);
       if (!set) listeners.set(u.user_id, set = new Set());
@@ -664,7 +669,7 @@ export function createServer(opts = {}) {
       fails.delete(key);
       if (check) return json(200, { ok: true, check: true }); // dry run: lets the client fail before it re-encrypts anything
       q.setAuth.run(sha(newAuth), user.id);
-      q.dropSessions.run(user.id, sha((req.headers.authorization || '').replace(/^Bearer /, '')));
+      signOut(user.id, session);
       return json(200, { ok: true });
     }
 
@@ -687,7 +692,7 @@ export function createServer(opts = {}) {
         if (!step) { failed(key); throw new HttpError(400, user.totp_pending ? 'Wrong two-factor code' : 'Run setup first'); }
         const recovery = Array.from({ length: 10 }, () => crypto.randomBytes(5).toString('hex'));
         q.setTotp.run(user.totp_pending, null, step, JSON.stringify(recovery.map(sha)), user.id);
-        q.dropSessions.run(user.id, sha((req.headers.authorization || '').replace(/^Bearer /, '')));
+        signOut(user.id, session);
         fails.delete(key);
         return json(200, { enabled: true, recovery });
       }

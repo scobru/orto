@@ -376,8 +376,26 @@ const pn = await pwc.writeVaultNote({ title: 'Keep me', body: 'secret body' });
 const pf = await pwc.uploadFile(fbytes, 'keep.bin');
 const dev2 = await client('pwc-user', 'old-pass', false); // another signed-in device
 await assert.rejects(pwc.changePassword(''), /required/);
-await pwc.changePassword('new-pass');
+// dev2 keeps two live streams open (its own data and a shared space) and saves a note after `vault` was already re-encrypted
+const pSpace = await pwc.createSpace('Pwc');
+const openStream = async (c, p) => { const body = (await c._fetch('GET', p, undefined, AbortSignal.timeout(5000))).body; return { end: (async () => { for await (const _ of body); return 'closed'; })().catch(() => 'open') }; };
+const streams = [await openStream(dev2, '/events'), await openStream(dev2, `/sp/${pSpace.spaceId}/events`)];
+const ownStream = await openStream(pwc, '/events');
+const pwcJson = pwc._json.bind(pwc);
+let late;
+pwc._json = async (m, p, b) => { if (p === '/password' && !b.check) late = await dev2.writeVaultNote({ title: 'Late', body: 'old key' }); return pwcJson(m, p, b); };
+assert.deepEqual(await pwc.changePassword('new-pass'), { status: 'changed' });
+delete pwc._json;
+assert.deepEqual(await Promise.all(streams.map((s) => s.end)), ['closed', 'closed'], 'a signed-out session must not keep receiving live updates');
+assert.equal(await Promise.race([ownStream.end, 'still open']), 'still open');
 await assert.rejects(client('pwc-user', 'old-pass', false), (e) => e.status === 401);
+assert.equal((await pwc._get('vault', late.soul)).title, 'Late', 'written by another session during the change');
+// the password did change even if the last pass fails: say so instead of throwing
+const cut = await client('cut-user', 'c1'), cutRekey = cut._rekeyAll.bind(cut);
+let passes = 0;
+cut._rekeyAll = (...k) => (++passes === 2 ? Promise.reject(new Error('offline')) : cutRekey(...k));
+assert.match((await cut.changePassword('c2')).warning, /offline/);
+await client('cut-user', 'c2', false);
 const np = await client('pwc-user', 'new-pass', false);
 assert.equal((await np._get('vault', pn.soul)).title, 'Keep me');
 assert.deepEqual(await np.downloadFile(pf.id), fbytes);
