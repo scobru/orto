@@ -2455,7 +2455,7 @@ export class Orto {
     const recs = async (coll) => (await this._json('GET', '/c/' + coll)).filter(r => typeof r.data === 'string');
     await chunked(await recs('files'), async (r) => { // file contents first
       const meta = await open(r.data);
-      if (!meta?.v.encrypted) return;
+      if (!meta?.v.encrypted || meta.fresh) return; // the entry is converted after its contents: a fresh one is done
       if (meta.v.chunked) { await this._rekeyChunked(r.soul, meta.v, oldKey, newKey); return; }
       const blob = await open(new TextDecoder().decode(new Uint8Array(await (await this._fetch('GET', '/files/' + encodeURIComponent(r.soul))).arrayBuffer())));
       if (blob && !blob.fresh) await this._fetch('PUT', '/files/' + encodeURIComponent(r.soul), new TextEncoder().encode(await seal(newKey, blob.v)));
@@ -2483,7 +2483,11 @@ export class Orto {
     const me = await this._json('GET', '/keys'); // the sealed private key of the shared spaces moves to the new key too
     if (me.priv) { const o = await this._openEither(me.priv, this.key, next.key); if (o && !o.fresh) await this._json('POST', '/keys', { pub: me.pub, priv: await seal(next.key, o.v) }); }
     await this._json('POST', '/password', { auth: this._auth, newAuth: next.auth });
+    const oldKey = this.key;
     Object.assign(this, { key: next.key, _auth: next.auth, _recovery: next.recovery });
+    // The other sessions are out only now: convert what they wrote with the old key while the first pass ran.
+    try { await this._rekeyAll(oldKey, next.key); }
+    catch (e) { return { status: 'changed', warning: `Password changed, but the final check failed (${e.message}): items saved from another device during the change may be unreadable` }; }
     return { status: 'changed' };
   }
 
