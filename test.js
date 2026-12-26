@@ -503,6 +503,22 @@ await assert.rejects(dm.publishBlogPost({ title: 'spam', content: 'x' }), (e) =>
 const normal = new Orto({ server: durl }); await normal.login('someone', 'pw', { create: true }); // real accounts on the same server are unaffected
 await normal.writeVaultNote({ title: 'mine', body: 'private' });
 await normal.publishBlogPost({ title: 'ok', content: 'x' });
+const put = (soul, body, coll = 'vault') => dm._json('PUT', `/c/${coll}/${soul}`, body);
+for (const coll of ['posts', 'Posts', 'POSTS']) await assert.rejects(put('x', { title: 'spam' }, coll), (e) => e.status === 403);
+await assert.rejects(put('big', { x: 'a'.repeat(3e6) }), (e) => e.status === 413);
+await put('mid', { x: 'a'.repeat(1e6) }); await put('mid', { x: 'b'.repeat(1.2e6) }); // replacing a record does not count it twice
+await assert.rejects(put('mid2', { x: 'é'.repeat(5e5) }), (e) => e.status === 413, 'the quota is in bytes and covers all records');
+await assert.rejects(put('mid', { x: 'a'.repeat(2.09e6) }), (e) => e.status === 413, 'growing a record is capped too');
+assert.equal((await dm._json('GET', '/c/vault')).find((r) => r.soul === 'mid').x.length, 1.2e6);
+await dm._json('DELETE', '/c/vault/mid');
+await Promise.all(Array.from({ length: 1100 }, (_, i) => put('n' + i, {}, 'junk').catch((e) => assert.equal(e.status, 403)))); // in parallel
+const junk = await dm._json('GET', '/c/junk');
+assert.deepEqual(Object.keys(junk[0]), ['soul', 'updatedAt'], 'an empty record lists fine');
+assert.equal(junk.length + Object.values(seeded).reduce((a, n) => a + n, 0), 1000);
+assert.deepEqual(await dm._json('GET', '/c/nothing'), []);
+await normal._json('PUT', '/c/big/a', { x: 'é"\\'.repeat(5e5), soul: 'fake', updatedAt: 1 }); await normal._json('PUT', '/c/big/b', { y: 1 }); // no such cap on real accounts
+const bigs = await normal._json('GET', '/c/big');
+assert.deepEqual(bigs, [await raw(normal, 'big', 'a'), await raw(normal, 'big', 'b')], 'a list holds the same records as single reads');
 for (const n of await dm._readAll('vault')) await dm.deleteVaultNote(n.soul); // a visitor wipes the notes
 assert.equal((await count()).notes, 0);
 const again = await dsrv.resetDemo();
@@ -511,6 +527,16 @@ await dm.login('demo', 'demo');
 assert.deepEqual(await count(), again); assert(again.notes >= 8, 'reset refills');
 assert.equal((await normal._readAll('vault')).length, 1, 'reset leaves other users alone');
 dm.close(); normal.close(); dsrv.closeAllConnections(); dsrv.close();
+// demo turned off: its public password no longer opens the account it left behind; real accounts and a later demo still work
+const doff = createServer({ dataDir: ddir, webDir: dir, demo: false });
+await new Promise((r) => doff.listen(0, '127.0.0.1', r));
+const offUrl = 'http://127.0.0.1:' + doff.address().port, afterDemo = new Orto({ server: offUrl });
+await assert.rejects(afterDemo.login('demo', 'demo'), (e) => e.status === 403);
+assert.equal((await fetch(offUrl + '/api/c/vault', { headers: { Authorization: 'Bearer ' + dm.token } })).status, 401, 'demo sessions are closed');
+await afterDemo.login('someone', 'pw'); afterDemo.close(); doff.closeAllConnections(); doff.close();
+const don = createServer({ dataDir: ddir, webDir: dir, demo: true });
+await new Promise((r) => don.listen(0, '127.0.0.1', r));
+assert((await don.demoReady).notes >= 8); don.closeAllConnections(); don.close();
 // a real account called "demo" is never wiped
 const rdir = path.join(dir, 'demo-real');
 const plain = createServer({ dataDir: rdir, webDir: dir });
