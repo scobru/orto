@@ -26,6 +26,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { Orto, deriveKeys } from './orto.js';
@@ -144,7 +146,7 @@ export function createServer(opts = {}) {
   const adminOn = adminPass.length >= 8;
   const demoOn = opts.demo ?? !['', '0', 'false', undefined].includes(env.ORTO_DEMO);
   const demoHours = posNum(opts.demoHours ?? env.ORTO_DEMO_HOURS, 3);
-  const DEMO = { user: 'demo', pass: 'demo', quota: 10 * 1024 ** 2, maxRecords: 1000, maxFiles: 40 };
+  const DEMO = { user: 'demo', pass: 'demo', quota: 10 * 1024 ** 2, recordBytes: 2 * 1024 ** 2, maxRecords: 1000, maxFiles: 40 };
   const modelsDir = path.resolve(opts.modelsDir || env.ORTO_MODELS || path.join(dataDir, 'models')); // optional add-ons, served at /models/*
   const feedsPrivate = opts.feedsPrivate ?? ['1', 'true'].includes(env.ORTO_FEEDS_PRIVATE); // let the feed reader reach private addresses (LAN feeds)
   const publicUrl = opts.publicUrl || env.ORTO_PUBLIC_URL || ''; // base of the links in the blog's RSS feed; default: the Host of the request
@@ -184,6 +186,7 @@ export function createServer(opts = {}) {
     addSession: db.prepare('INSERT INTO sessions VALUES (?, ?, ?)'),
     session: db.prepare('SELECT s.user_id, s.expires, s.token_hash, u.name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?'),
     list: db.prepare('SELECT soul, data, updated_at FROM records WHERE user_id = ? AND coll = ?'),
+    souls: db.prepare('SELECT soul FROM records WHERE user_id = ? AND coll = ?'),
     get: db.prepare('SELECT soul, data, updated_at FROM records WHERE user_id = ? AND coll = ? AND soul = ?'),
     put: db.prepare('INSERT INTO records VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id, coll, soul) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at'),
     del: db.prepare('DELETE FROM records WHERE user_id = ? AND coll = ? AND soul = ?'),
@@ -212,6 +215,7 @@ export function createServer(opts = {}) {
     delMember: db.prepare('DELETE FROM members WHERE space_id = ? AND user_id = ?'),
     ownedSpaces: db.prepare("SELECT COUNT(*) AS n FROM members WHERE user_id = ? AND role = 'owner'"),
     recordCount: db.prepare('SELECT COUNT(*) AS n FROM records WHERE user_id = ?'),
+    recordBytes: db.prepare('SELECT COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0) AS n FROM records WHERE user_id = ? AND NOT (coll = ? AND soul = ?)'),
     fileCount: db.prepare('SELECT COUNT(*) AS n FROM files WHERE user_id = ?'),
     addLink: db.prepare('INSERT INTO space_links VALUES (?, ?, ?, ?)'),
     links: db.prepare('SELECT token, role, created_at AS createdAt FROM space_links WHERE space_id = ?'),
@@ -219,7 +223,27 @@ export function createServer(opts = {}) {
     delLink: db.prepare('DELETE FROM space_links WHERE token = ? AND space_id = ?')
   };
 
+  // The demo password is public: once the demo is turned off, the account it left behind must not stay open (and without the demo limits).
+  const closedDemo = demoOn ? null : db.prepare("SELECT value FROM settings WHERE key = 'demo_auth'").get()?.value;
+  if (closedDemo) db.prepare('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE auth_hash = ?)').run(closedDemo);
+
   const toRecord = (r) => ({ soul: r.soul, ...JSON.parse(r.data), updatedAt: r.updated_at });
+  // A whole collection as a JSON array, read row by row at the client's pace and never parsed: its size cannot exhaust the memory.
+  function* listJson(uid, coll) {
+    let buf = '[', sep = '';
+    for (const { soul } of q.souls.all(uid, coll)) {
+      const r = q.get.get(uid, coll, soul);
+      if (!r) continue; // deleted meanwhile
+      const fields = r.data.trim().slice(1, -1).trim();
+      buf += `${sep}{"soul":${JSON.stringify(soul)}${fields && ',' + fields},"updatedAt":${r.updated_at}}`; sep = ',';
+      if (buf.length > 65536) { yield buf; buf = ''; }
+    }
+    yield buf + ']';
+  }
+  const sendList = (res, uid, coll) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return pipeline(Readable.from(listJson(uid, coll), { highWaterMark: 1 }), res).catch((e) => { if (e.code !== 'ERR_STREAM_PREMATURE_CLOSE') throw e; });
+  };
   const listeners = new Map(); // user_id -> Set<ServerResponse>
   const emit = (uid, evt) => {
     const set = listeners.get(uid); if (!set) return;
@@ -439,6 +463,7 @@ export function createServer(opts = {}) {
         try { q.addUser.run(name, hash, Date.now()); } catch (_) { throw new HttpError(409, 'Username taken'); }
       }
       const user = q.userByName.get(name);
+      if (user && user.auth_hash === closedDemo) throw new HttpError(403, 'The demo is off');
       if (!user) { failed(key); throw new HttpError(404, 'Unknown user'); }
       const ok = crypto.timingSafeEqual(Buffer.from(sha(hash)), Buffer.from(sha(user.auth_hash)));
       if (!ok) { failed(key); throw new HttpError(401, 'Wrong username or password'); }
@@ -453,7 +478,7 @@ export function createServer(opts = {}) {
       const user = q.userByName.get(String(b || '').toLowerCase());
       if (!user) throw new HttpError(404, 'Unknown user');
       if (!c) return json(200, { name: user.name, pub: user.pub || null }); // pub: public key to invite this user to a shared space
-      if (c === 'posts') return json(200, q.list.all(user.id, 'posts').map(toRecord));
+      if (c === 'posts') return sendList(res, user.id, 'posts');
       throw new HttpError(404, 'Not found');
     }
 
@@ -473,10 +498,10 @@ export function createServer(opts = {}) {
     let u = authed(req);
     const actorId = u.user_id, session = u.token_hash;
 
-    if (demoOn && u.name === DEMO.user) { // the demo account is public: no sharing, no public posts, no password change, bounded size
-      const off = (a === 'password') || (a === 'sync' && req.method !== 'GET') || (a === '2fa') || (a === 'feed') || (a === 'sp') || (a === 'keys' && req.method !== 'GET') || (a === 's' && req.method !== 'GET') || (a === 'c' && b === 'posts' && req.method !== 'GET');
-      const full = (a === 'c' && req.method === 'PUT' && !q.get.get(u.user_id, b || '', c || '') && q.recordCount.get(u.user_id).n >= DEMO.maxRecords)
-        || (a === 'files' && ((req.method === 'POST' && !b) || b === 'begin') && (q.fileCount.get(u.user_id).n + pendingPartStats(u.user_id).count) >= DEMO.maxFiles);
+    const isDemo = demoOn && u.name === DEMO.user;
+    if (isDemo) { // the demo account is public: no sharing, no public posts, no password change, bounded size
+      const off = (a === 'password') || (a === 'sync' && req.method !== 'GET') || (a === '2fa') || (a === 'feed') || (a === 'sp') || (a === 'keys' && req.method !== 'GET') || (a === 's' && req.method !== 'GET') || (a === 'c' && b?.toLowerCase() === 'posts' && req.method !== 'GET');
+      const full = a === 'files' && ((req.method === 'POST' && !b) || b === 'begin') && (q.fileCount.get(u.user_id).n + pendingPartStats(u.user_id).count) >= DEMO.maxFiles;
       if (off || full) throw new HttpError(403, 'Not available in the demo');
     }
 
@@ -633,7 +658,7 @@ export function createServer(opts = {}) {
 
     if (a === 'c' && b) {
       if (!c) {
-        if (req.method === 'GET') return json(200, q.list.all(u.user_id, b).map(toRecord));
+        if (req.method === 'GET') return sendList(res, u.user_id, b);
         throw new HttpError(405, 'Method not allowed');
       }
       if (req.method === 'GET') {
@@ -642,10 +667,14 @@ export function createServer(opts = {}) {
         return json(200, toRecord(r));
       }
       if (req.method === 'PUT') {
-        const body = await readJson(req);
+        const body = await readJson(req, isDemo ? DEMO.recordBytes : undefined);
         delete body.soul; delete body.updatedAt;
-        const now = Date.now();
-        q.put.run(u.user_id, b, c, JSON.stringify(body), now);
+        const now = Date.now(), data = JSON.stringify(body);
+        if (isDemo) { // checked after the body is in, so that parallel requests cannot slip past
+          if (!q.get.get(u.user_id, b, c) && q.recordCount.get(u.user_id).n >= DEMO.maxRecords) throw new HttpError(403, 'Not available in the demo');
+          if (q.recordBytes.get(u.user_id, b, c).n + Buffer.byteLength(data) > DEMO.recordBytes) throw new HttpError(413, 'Storage quota exceeded');
+        }
+        q.put.run(u.user_id, b, c, data, now);
         q.delTombstone.run(u.user_id, b, c);
         emit(u.user_id, { coll: b, soul: c, deleted: false, record: { soul: c, ...body, updatedAt: now } });
         return json(200, { soul: c, updatedAt: now });
@@ -653,7 +682,7 @@ export function createServer(opts = {}) {
       if (req.method === 'DELETE') {
         const now = Date.now();
         q.del.run(u.user_id, b, c);
-        q.putTombstone.run(u.user_id, b, c, now);
+        if (!isDemo) q.putTombstone.run(u.user_id, b, c, now); // the demo never syncs in, and tombstones have no cap
         emit(u.user_id, { coll: b, soul: c, deleted: true });
         return json(200, { soul: c, deleted: true });
       }
@@ -909,6 +938,7 @@ ${posts.map((p) => {
       let user = q.userByName.get(name);
       if (user && user.auth_hash !== sha(auth)) throw new Error(`a user named "${name}" already exists with another password: not touching it, demo is off`);
       if (!user) { q.addUser.run(name, sha(auth), Date.now()); user = q.userByName.get(name); }
+      db.prepare("INSERT OR REPLACE INTO settings VALUES ('demo_auth', ?)").run(user.auth_hash);
       for (const t of ['records', 'tombstones', 'shares', 'files', 'sessions']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(user.id);
       fs.rmSync(path.join(filesDir, String(user.id)), { recursive: true, force: true });
       const loopHost = net.isIPv6(addr.address) ? (addr.address === '::' ? '127.0.0.1' : `[${addr.address}]`) : (addr.address === '0.0.0.0' ? '127.0.0.1' : addr.address);
