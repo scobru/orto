@@ -196,7 +196,7 @@ export function createServer(opts = {}) {
   const dataDir = path.resolve(opts.dataDir || env.ORTO_DATA || path.join(process.cwd(), 'data'));
   const webDir = path.resolve(opts.webDir || env.ORTO_WEB || path.join(here, 'web'));
   const defaults = {
-    registration: opts.registration || env.ORTO_REGISTRATION || 'open',
+    registration: String(opts.registration ?? env.ORTO_REGISTRATION ?? 'open').trim().toLowerCase() || 'open',
     maxUpload: posNum(opts.maxUpload ?? env.ORTO_MAX_UPLOAD, 200 * 1024 * 1024),
     quota: posNum(opts.quota ?? env.ORTO_QUOTA, 5 * 1024 ** 3)
   };
@@ -237,7 +237,13 @@ export function createServer(opts = {}) {
   db.prepare('DELETE FROM sessions WHERE expires < ?').run(Date.now());
   // settings saved from the admin panel win over the env defaults
   const cfg = { ...defaults };
-  for (const r of db.prepare('SELECT key, value FROM settings').all()) if (r.key in cfg) cfg[r.key] = r.key === 'registration' ? r.value : Number(r.value);
+  const dbOverrides = {};
+  for (const r of db.prepare('SELECT key, value FROM settings').all()) {
+    if (!(r.key in cfg)) continue;
+    const val = r.key === 'registration' ? String(r.value).trim().toLowerCase() : Number(r.value);
+    cfg[r.key] = val;
+    if (val !== defaults[r.key]) dbOverrides[r.key] = { db: val, env: defaults[r.key] };
+  }
   const q = {
     userByName: db.prepare('SELECT * FROM users WHERE name = ?'),
     addUser: db.prepare('INSERT INTO users (name, auth_hash, created_at) VALUES (?, ?, ?)'),
@@ -458,8 +464,13 @@ export function createServer(opts = {}) {
           if (v !== null && (k === 'registration' ? !['open', 'closed'].includes(v) : !(Number.isFinite(v) && v >= 1))) throw new HttpError(400, 'Bad value for ' + k);
         }
         for (const [k, v] of Object.entries(body)) {
-          if (v === null) { db.prepare('DELETE FROM settings WHERE key = ?').run(k); cfg[k] = defaults[k]; }
-          else { db.prepare('INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(k, String(v)); cfg[k] = v; }
+          if (v === null) { db.prepare('DELETE FROM settings WHERE key = ?').run(k); cfg[k] = defaults[k]; delete dbOverrides[k]; }
+          else {
+            db.prepare('INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(k, String(v));
+            cfg[k] = v;
+            if (v !== defaults[k]) dbOverrides[k] = { db: v, env: defaults[k] };
+            else delete dbOverrides[k];
+          }
         }
       }
       return json(200, { settings: cfg, defaults, demo: demoOn, dataDir });
@@ -1053,6 +1064,7 @@ ${posts.map((p) => {
     return { server: r.server, pulled, pushed };
   };
   server.dataDir = dataDir;
+  server.dbOverrides = dbOverrides;
 
   return server;
 }
@@ -1090,6 +1102,8 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(file
   const port = Number(process.env.PORT || 8787), host = process.env.HOST || '127.0.0.1';
   const srv = createServer();
   srv.listen(port, host, () => console.log(`Orto server on http://${host}:${port}`));
+  const ov = Object.entries(srv.dbOverrides).map(([k, v]) => `${k}=${v.db} (env: ${v.env})`).join(', ');
+  if (ov) console.log(`Note: DB settings override env defaults: ${ov} — use /admin > Back to env defaults to reset`);
   if (!(settings.ORTO_ADMIN_PASS || '').length) console.log('Admin panel off (set ORTO_ADMIN_PASS, min 8 chars, to use /admin)');
   if (!['', '0', 'false', undefined].includes(settings.ORTO_DEMO)) console.log('Demo account on: user demo, password demo (reset every ' + (settings.ORTO_DEMO_HOURS || 3) + ' h)');
 }

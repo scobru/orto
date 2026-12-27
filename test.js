@@ -576,6 +576,30 @@ console.log('Admin panel');
   await assert.rejects(u._json('GET', '/c/vault'), (e) => e.status === 401, 'deleted user is signed out');
   assert.equal((await call('GET', 'users', null, token)).length, 0);
   u.close(); srv.closeAllConnections(); srv.close();
+  // registration normalization + dbOverrides tracking & persistence across restart
+  const normDir = path.join(adir, 'norm');
+  const srvNorm = createServer({ dataDir: normDir, webDir: dir, registration: ' OPEN ', adminPass: 'admin-secret' });
+  await new Promise((r) => srvNorm.listen(0, '127.0.0.1', r));
+  const nBase = 'http://127.0.0.1:' + srvNorm.address().port;
+  const nCall = async (method, p, body, tk) => { const r = await fetch(nBase + '/api/admin/' + p, { method, headers: { ...(body && { 'Content-Type': 'application/json' }), ...(tk && { Authorization: 'Bearer ' + tk }) }, body: body && JSON.stringify(body) }); return Object.assign(await r.json(), { status: r.status }); };
+  assert.equal((await (await fetch(nBase + '/api/config')).json()).registration, 'open');
+  assert.deepEqual(srvNorm.dbOverrides, {});
+  const { token: nTok } = await nCall('POST', 'login', { pass: 'admin-secret' });
+  await nCall('PUT', 'settings', { registration: 'closed' }, nTok);
+  assert.deepEqual(srvNorm.dbOverrides.registration, { db: 'closed', env: 'open' });
+  srvNorm.closeAllConnections(); srvNorm.close();
+  const srvNorm2 = createServer({ dataDir: normDir, webDir: dir, registration: ' OPEN ', adminPass: 'admin-secret' });
+  await new Promise((r) => srvNorm2.listen(0, '127.0.0.1', r));
+  const nBase2 = 'http://127.0.0.1:' + srvNorm2.address().port;
+  const nCall2 = async (method, p, body, tk) => { const r = await fetch(nBase2 + '/api/admin/' + p, { method, headers: { ...(body && { 'Content-Type': 'application/json' }), ...(tk && { Authorization: 'Bearer ' + tk }) }, body: body && JSON.stringify(body) }); return Object.assign(await r.json(), { status: r.status }); };
+  assert.deepEqual(srvNorm2.dbOverrides.registration, { db: 'closed', env: 'open' });
+  const { token: nTok2 } = await nCall2('POST', 'login', { pass: 'admin-secret' });
+  await nCall2('PUT', 'settings', { registration: null }, nTok2);
+  assert.equal(srvNorm2.dbOverrides.registration, undefined);
+  srvNorm2.closeAllConnections(); srvNorm2.close();
+  const adminHtml = fs.readFileSync('web/admin.html', 'utf8');
+  assert(adminHtml.includes("cache: 'no-store'"), 'admin.html uses no-store');
+  assert(adminHtml.includes("hasBody && { 'Content-Type': 'application/json' }"), 'admin.html sets Content-Type only when body is present');
 }
 
 console.log('Folders and albums');

@@ -78,7 +78,18 @@ const $ = (id) => document.getElementById(id), MB = 1048576;
 let token = ''; try { token = sessionStorage.getItem('orto-admin') || ''; } catch (_) {}
 const say = (t, bad) => { $('msg').textContent = t || ''; $('msg').className = bad ? 'err' : ''; };
 async function call(method, path, body) {
-  const r = await fetch('/api/admin/' + path, { method, headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) }, body: body && JSON.stringify(body) });
+  const hasBody = body !== undefined && body !== null;
+  let r;
+  try {
+    r = await fetch('/api/admin/' + path, {
+      method,
+      cache: 'no-store',
+      headers: { ...(hasBody && { 'Content-Type': 'application/json' }), ...(token && { Authorization: 'Bearer ' + token }) },
+      ...(hasBody && { body: JSON.stringify(body) })
+    });
+  } catch (e) {
+    throw new Error(`${method} /api/admin/${path}: ${e.message || 'network error'}`);
+  }
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && token) { out(); }
   if (!r.ok) throw new Error(j.error || r.status);
@@ -106,7 +117,10 @@ async function load() {
       cell.append(lo, del);
     }
     $('login').hidden = true; $('app').hidden = false;
-  } catch (e) { say(e.message, true); }
+  } catch (e) {
+    if ($('app').hidden) $('login').hidden = false;
+    say(e.message, true);
+  }
 }
 async function act(fn, ok) { try { const r = await fn(); say(typeof ok === 'function' ? ok(r) : ok); await load(); } catch (e) { say(e.message, true); } }
 $('login').onsubmit = async (e) => {
