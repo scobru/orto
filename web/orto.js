@@ -1081,8 +1081,8 @@ export class Orto {
   }
 
   // ─── Freenet vault: encrypted records replicated through contracts/vault ───
-  // One vault for your own data (same contract and identity format as freenet-sync.js, so the same secret on a
-  // server finds the same vault) and one per shared space, signed with a key derived from the space key.
+  // One vault for your own data (stored in the contracts/vault contract under your identity key) and one per
+  // shared space, signed with a key derived from the space key.
 
   /** Local storage prefix of this view's records (yours, or a space's): the same one _localStore uses. */
   _vaultPrefix() { return `orto_rec:${this.username || 'local'}:${this._space ? `sp:${this._space}:` : ''}`; }

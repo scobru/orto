@@ -32,9 +32,9 @@ npx -y -p github:scobru/orto orto-server
 
 Set things with env vars in front of it, e.g. `PORT=8080 ORTO_DATA=~/orto-data ORTO_ADMIN_PASS=change-me-please npx -y -p github:scobru/orto orto-server` (PowerShell: `$env:PORT=8080; npx -y -p github:scobru/orto orto-server`). It listens on `127.0.0.1` only; put HTTPS in front of it (Caddy, nginx, a tunnel) to use it from other devices.
 
-Open the URL, type a username and password; the first time, the app offers to create the account.
+Open the URL, switch to **Register** to create an account, and use **Sign in** afterwards.
 
-**Desktop, no Node or server needed.** Download `orto-<os>.zip` from the latest [release](https://github.com/scobru/orto/releases) (`win-x64`, `darwin-arm64` / `darwin-x64`, `linux-x64` / `linux-arm64`), unzip and run the `Orto` executable (`Orto.exe` on Windows; on macOS the first time right-click, Open). It starts a local server on `127.0.0.1:8787` and opens it in its own window (Edge, Chrome or Brave in app mode, otherwise the default browser); data lives in `%APPDATA%\\Orto`, `~/Library/Application Support/Orto` or `~/.local/share/orto` (back it up). Close the window to stop it. Built by `.github/workflows/desktop.yml` on every `v*` tag as Node single executables (`sea.cjs`); from source: `node desktop.js`. **Freenet sync on desktop:** with `fdev` and a Freenet node running on the same computer, run `Orto freenet-identity --new --show-secret` once (or `--import <64 hex>` on your other devices; back up the key) and the app syncs your account with Freenet at start and every 5 minutes (`ORTO_FREENET_SYNC_MIN`). With one account in the data folder nothing else is needed; with several, set `ORTO_FREENET_USER`. `Orto freenet-sync` and `Orto backup <folder>` work on the same data. **Sync with your own server (no Freenet needed):** run `Orto remote-login https://your-server --user <name>` once (it asks the password; add `--otp <code>` with two-factor sign-in). It creates the same account on the desktop if missing (sign in there with the same username and password), and from then on the app syncs both ways with that server at start and every 5 minutes (`ORTO_SYNC_MIN`), newest change wins. Notes, calendar, tasks, bookmarks, contacts, secrets, feeds and the file list sync; the content of uploaded files and public blog posts do not. The server needs this version (it adds `/api/sync`); `<data>/remote.json` holds the login secret (it signs in, it cannot decrypt): keep the data folder private. `Orto remote-sync` runs one round by hand.
+**Desktop, no Node or server needed.** Download `orto-<os>.zip` from the latest [release](https://github.com/scobru/orto/releases) (`win-x64`, `darwin-arm64` / `darwin-x64`, `linux-x64` / `linux-arm64`), unzip and run the `Orto` executable (`Orto.exe` on Windows; on macOS the first time right-click, Open). It starts a local server on `127.0.0.1:8787` and opens it in its own window (Edge, Chrome or Brave in app mode, otherwise the default browser); data lives in `%APPDATA%\\Orto`, `~/Library/Application Support/Orto` or `~/.local/share/orto` (back it up). Close the window to stop it. Built by `.github/workflows/desktop.yml` on every `v*` tag as Node single executables (`sea.cjs`); from source: `node desktop.js`. `Orto backup <folder>` writes a backup of the same data. **Sync with your own server (no Freenet needed):** run `Orto remote-login https://your-server --user <name>` once (it asks the password; add `--otp <code>` with two-factor sign-in). It creates the same account on the desktop if missing (sign in there with the same username and password), and from then on the app syncs both ways with that server at start and every 5 minutes (`ORTO_SYNC_MIN`), newest change wins. Notes, calendar, tasks, bookmarks, contacts, secrets, feeds and the file list sync; the content of uploaded files and public blog posts do not. The server needs this version (it adds `/api/sync`); `<data>/remote.json` holds the login secret (it signs in, it cannot decrypt): keep the data folder private. `Orto remote-sync` runs one round by hand.
 
 Docker (includes the web app, data in the `zenos-data` volume): `docker compose up -d --build`, then open http://localhost:8787. The compose build also includes the optional tag suggestions (below); `ORTO_GIST=0 docker compose up -d --build` (or `--build-arg ORTO_GIST=0`) leaves them out. Or: `docker build -t orto . && docker run -d -p 8787:8787 -v zenos-data:/data orto`.
 
@@ -54,9 +54,6 @@ Put it behind a reverse proxy with HTTPS (Caddy, nginx) before exposing it to th
 | `ORTO_ADMIN_PASS` | off | min 8 chars: turns on the admin panel at `/admin` (see below) |
 | `ORTO_PUBLIC_URL` | from the request | base of the links in the blog's RSS feed (set it behind a proxy that does not pass `Host`) |
 | `ORTO_FEEDS_PRIVATE` | off | `1` lets the feed reader fetch private/LAN addresses (refused by default) |
-| `ORTO_FREENET_NODE` | `ws://127.0.0.1:7509/v1/contract/command` | Freenet node WebSocket URL for server sync (`?encodingProtocol=native` added automatically for `fdev`) |
-| `ORTO_FREENET_SYNC` | off | `<user>:<64-hex-secret>` to auto-sync that account with Freenet at start and every `ORTO_FREENET_SYNC_MIN` (5) min |
-| `ORTO_FREENET_VISO` | off | Viso delegation JSON (`{persona,appPath,cert}`) when syncing a Viso persona vault |
 
 **AI agents.** With a shell (Claude Code, Cowork, scripts), `SKILL.md` + `cli.js` is enough. For clients without a shell (Claude Desktop, other MCP apps) there is a small MCP server over stdio, `mcp.js`. It must run **on your machine**, not in a hosted service: it holds your password and does the encryption, so the Orto server still only sees ciphertext. Tools (51): list, read, create and partially update notes, calendar events, tasks, bookmarks and contacts; links between notes, events and tasks; feeds (list, read, add, rename, mark read, OPML); blog (list, publish); files (list, read text, upload up to 5 MB, move, folders/albums/playlists); public share links (create, list, revoke); shared spaces (list, create, invite, accept, members, links, copy, remove, leave); and one `delete`. `ORTO_SPACE=<id>` points every tool at one space. The model sees whatever you let it read: you are sending that text to your AI provider.
 
@@ -100,9 +97,9 @@ It is still encrypted like any account; the password is just public. For the dem
 - **Change password**: `node cli.js password-change --new '…'` (or Settings). It re-encrypts everything, then signs out your other sessions. Export first.
 - **Two-factor sign-in** (server mode): *Settings > Two-factor sign-in* (or `node cli.js 2fa --action setup`, then `--action enable --code <code>`) adds a 6-digit code from an authenticator app (Aegis, 2FAS, Google Authenticator…) to every sign-in, and gives you 10 one-time recovery codes: keep them elsewhere. Turning it on signs out your other sessions. It guards the sign-in, so a leaked password alone no longer opens the account on the server; it does not change the encryption (the key still comes from the password), so it does not help if someone copies the database or the Freenet vault. The CLI and the MCP server take the code from `--otp` / `ORTO_OTP`, so an unattended agent cannot sign in on its own. Give it its own account without 2FA and a shared space instead: create a space, invite the agent account as `editor`, accept with it (`node cli.js space-accept --user agent --pass … --id <id>`), then run the MCP server or the CLI as the agent with `ORTO_SPACE=<id>`. Everything it writes shows up in that space in your account, and it cannot see your personal data. Lost the authenticator and the recovery codes: the server admin can clear it with `sqlite3 data/orto.db "UPDATE users SET totp = NULL, totp_recovery = NULL WHERE name = 'you'"`.
 
-## Freenet: Web dApp & P2P Sync
+## Freenet: Web dApp
 
-Orto can run as a **native decentralized web dApp** published directly onto [Freenet](https://freenet.org), as well as provide P2P replication between your devices.
+Orto can also run as a **native decentralized web dApp** published directly onto [Freenet](https://freenet.org).
 
 ### 1. Web dApp on Freenet
 The frontend can be deployed directly as a sovereign web contract:
@@ -117,17 +114,8 @@ npm run freenet:publish   # updates contract web assets via fdev
 - **On-Device AI**: Local tag and emoji suggestions using Desert Ant Labs models run entirely client-side inside a sandboxed frame with zero cloud telemetry.
 - **P2P Shared Spaces**: Spaces operate peer-to-peer using ECDH public keys without central servers.
 
-### 2. Server-side Freenet Sync (optional)
-When self-hosting the Node.js server, Freenet can also be used as a P2P replication channel between your own servers:
-```bash
-node server.js freenet-identity --new --show-secret   # a new Ed25519 identity: back up the 64 hex chars
-node server.js freenet-identity --import <64 hex>     # on another device: same key = same vault
-node server.js freenet-sync --user <name>             # pull what others wrote, push what changed here
-```
-
-The identity file is `<data>/freenet-identity.json` (keep it private). The Docker image ships the prebuilt `fdev` binary. The vault contract is `contracts/vault` (Rust, `cargo test`; package with `fdev build` from that folder, output in `build/freenet/`; `ORTO_VAULT_WASM` overrides the path). Every record is signed on its own with the identity key (or a Viso delegation, supported by the contract), merged last-write-wins.
-
-For hosted servers, set `ORTO_FREENET_NODE`, `ORTO_FREENET_SYNC=<user>:<64-hex-secret>`, and (only if signed in via Viso) `ORTO_FREENET_VISO=<json>` — **Settings > Freenet Sovereign Identity > Copy server sync** (or `exportServerSync()` in the browser console) copies these. Note: server Freenet sync is meant for replicating between your own Orto servers (same username and password) or syncing public blog `posts`. Orto Freenet (`fn_*`) derives its AES key from the Freenet secret itself, so putting that secret on a server exposes decryption to the host and cannot decrypt into a different `user:password` account (use **Settings > Export everything / Import** or `remote-login` to keep zero-knowledge).
+### 2. Moving data between Orto Web and Freenet
+Orto Web (self-hosted server) and Orto on Freenet are completely independent and do not sync with each other. To move data between them, use **Settings > Export everything** (`.zip` with decrypted files, or `.json`) and **Settings > Import…** on the destination app.
 
 ## Shared spaces
 

@@ -27,7 +27,7 @@ jobs:
           fuse=NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2
           for t in ${{ matrix.targets }}; do
             d=orto-$t; mkdir -p $d/app
-            cp server.js orto.js ml-kem768.js demo.js freenet-sync.js desktop.js package.json $d/app/; cp -r web contracts $d/app/
+            cp server.js orto.js ml-kem768.js demo.js desktop.js package.json $d/app/; cp -r web $d/app/
             n=node-v$NODE_VERSION-$t
             if [ $t = win-x64 ]; then
               curl -fsSLO https://nodejs.org/dist/v$NODE_VERSION/$n.zip; unzip -q $n.zip
@@ -44,7 +44,7 @@ jobs:
                 npx -y postject $d/Orto NODE_SEA_BLOB sea.blob --sentinel-fuse $fuse
               fi
             fi
-            [ $t = linux-x64 ] && $d/Orto freenet-identity 2>&1 | grep -q 'No identity yet' # smoke test: the app loads
+            [ $t = linux-x64 ] && $d/Orto remote-sync 2>&1 | grep -q 'Not set up' # smoke test: the app loads
             zip -qry $d.zip $d
           done
       - uses: actions/upload-artifact@v4

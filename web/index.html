@@ -1533,6 +1533,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
+      overflow-y: auto;
       background: radial-gradient(circle at 50% 0%, rgba(196, 83, 47, 0.16), transparent 65%), var(--bg-sidebar);
       padding: 24px;
       z-index: 10000;
@@ -1551,6 +1552,7 @@
       flex-direction: column;
       gap: 22px;
       position: relative;
+      margin: auto;
     }
 
     .login-bear-logo {
@@ -1588,6 +1590,73 @@
       display: flex;
       flex-direction: column;
       gap: 14px;
+    }
+
+    .auth-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 4px;
+      background: var(--input-bg);
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+    }
+
+    .auth-tab {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      font-weight: 600;
+      padding: 8px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .auth-tab:hover {
+      color: var(--text-primary);
+    }
+
+    .auth-tab.active {
+      background: var(--bg-card);
+      color: var(--text-primary);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+    }
+
+    .auth-register-hint {
+      text-align: left;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--text-secondary);
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.28);
+      border-radius: 10px;
+      padding: 9px 11px;
+      margin: 0;
+    }
+
+    .auth-register-hint i {
+      color: #d97706;
+      margin-right: 4px;
+    }
+
+    .auth-error {
+      text-align: left;
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: #e05a47;
+      background: rgba(220, 38, 38, 0.1);
+      border: 1px solid rgba(220, 38, 38, 0.3);
+      border-radius: 10px;
+      padding: 9px 12px;
+    }
+
+    .auth-error a {
+      color: inherit;
+      font-weight: 600;
+      text-decoration: underline;
     }
 
     .input-wrapper {
@@ -4478,6 +4547,10 @@
       </div>
 
       <div class="login-form" id="classic-login-form">
+        <div id="auth-mode-tabs" class="auth-tabs" role="tablist" aria-label="Authentication mode">
+          <button type="button" id="tab-login" class="auth-tab active" role="tab" aria-selected="true">Sign in</button>
+          <button type="button" id="tab-register" class="auth-tab" role="tab" aria-selected="false">Register</button>
+        </div>
         <div class="input-wrapper">
           <i class="ti ti-user"></i>
           <input type="text" id="user-input" placeholder="Username" class="login-input" autocomplete="username">
@@ -4487,8 +4560,15 @@
           <input type="password" id="pass-input" placeholder="Password" class="login-input"
             autocomplete="current-password">
         </div>
-        <button id="login-btn" class="login-btn">
-          <i class="ti ti-lock-open"></i> Unlock Orto
+        <div class="input-wrapper hidden" id="pass-confirm-wrapper">
+          <i class="ti ti-key"></i>
+          <input type="password" id="pass-confirm-input" placeholder="Confirm password" class="login-input"
+            autocomplete="new-password">
+        </div>
+        <p id="register-notice" class="auth-register-hint hidden"><i class="ti ti-alert-triangle"></i> Min 8 characters. There is no password reset — download your recovery key from Settings after registering.</p>
+        <div id="auth-error" class="auth-error hidden" role="alert"></div>
+        <button type="button" id="login-btn" class="login-btn">
+          <i class="ti ti-lock-open"></i> Sign in
         </button>
       </div>
       <p class="login-footer-desc" id="recover-row"><a href="#" onclick="recoverLogin();return false" style="color:inherit">Forgot password? Use your recovery key</a></p>
@@ -4725,10 +4805,6 @@
           <button class="sidebar-btn" onclick="logout()" aria-label="Lock Orto" title="Lock Orto">
             <i class="ti ti-lock"></i>
             <span>Lock</span>
-          </button>
-          <button class="sidebar-btn" onclick="syncFreenet()" aria-label="Sync with Freenet" title="Sync with Freenet">
-            <i class="ti ti-sync"></i>
-            <span>Sync Freenet</span>
           </button>
         </div>
       </div>
@@ -6856,45 +6932,168 @@
     }
 
     // ── Authentication / Decrypt Master Vault ──
+    let authMode = 'login';
+    let registrationOpen = true;
+    const ACCOUNT_NAME_RE = /^[a-z0-9][a-z0-9_.-]{1,31}$/;
+
+    function clearAuthError() {
+      const el = document.getElementById('auth-error');
+      if (!el) return;
+      el.textContent = '';
+      el.classList.add('hidden');
+    }
+
+    function showAuthError(message, action = null) {
+      const el = document.getElementById('auth-error');
+      if (!el) return alert(message);
+      el.textContent = message;
+      if (action && action.label && typeof action.onClick === 'function') {
+        el.appendChild(document.createTextNode(' '));
+        const link = document.createElement('a');
+        link.href = '#';
+        link.textContent = action.label;
+        link.addEventListener('click', (e) => {
+          e.preventDefault();
+          action.onClick();
+        });
+        el.appendChild(link);
+      }
+      el.classList.remove('hidden');
+    }
+
+    function renderAuthMode() {
+      const isRegister = authMode === 'register' && registrationOpen;
+      const tabs = document.getElementById('auth-mode-tabs');
+      if (tabs) tabs.classList.toggle('hidden', !registrationOpen);
+      const tabLogin = document.getElementById('tab-login');
+      const tabRegister = document.getElementById('tab-register');
+      if (tabLogin) {
+        tabLogin.classList.toggle('active', !isRegister);
+        tabLogin.setAttribute('aria-selected', String(!isRegister));
+      }
+      if (tabRegister) {
+        tabRegister.classList.toggle('active', isRegister);
+        tabRegister.setAttribute('aria-selected', String(isRegister));
+      }
+      document.getElementById('pass-confirm-wrapper')?.classList.toggle('hidden', !isRegister);
+      document.getElementById('register-notice')?.classList.toggle('hidden', !isRegister);
+      const passEl = document.getElementById('pass-input');
+      if (passEl) passEl.setAttribute('autocomplete', isRegister ? 'new-password' : 'current-password');
+      document.getElementById('recover-row')?.classList.toggle('hidden', currentModeIsFreenet || isRegister);
+      if (!currentModeIsFreenet) {
+        const sub = document.getElementById('login-subtitle');
+        if (sub) {
+          sub.innerHTML = isRegister
+            ? 'Self-hosted Workspace<br>Create a new encrypted account.'
+            : 'Self-hosted Workspace<br>Sign in to unlock your vault.';
+        }
+      }
+      const btn = document.getElementById('login-btn');
+      if (btn && !btn.disabled) {
+        btn.innerHTML = isRegister
+          ? '<i class="ti ti-user-plus"></i> Create account'
+          : '<i class="ti ti-lock-open"></i> Sign in';
+      }
+    }
+
+    function setAuthMode(mode, { focus = true } = {}) {
+      authMode = (mode === 'register' && registrationOpen) ? 'register' : 'login';
+      clearAuthError();
+      renderAuthMode();
+      if (focus) {
+        const userEl = document.getElementById('user-input');
+        const passEl = document.getElementById('pass-input');
+        if (userEl && !userEl.value.trim()) userEl.focus();
+        else if (passEl) passEl.focus();
+      }
+    }
+
     async function login() {
+      clearAuthError();
       const userInput = document.getElementById('user-input').value.trim();
       const passInput = document.getElementById('pass-input').value;
-      if (!userInput || !passInput) return;
+      const passConfirmEl = document.getElementById('pass-confirm-input');
+      const passConfirm = passConfirmEl ? passConfirmEl.value : '';
+      if (!userInput || !passInput) {
+        showAuthError('Enter a username and password.');
+        return;
+      }
 
+      const isRegister = authMode === 'register';
+      if (isRegister) {
+        if (!registrationOpen) {
+          showAuthError('Registration is closed on this server.');
+          return;
+        }
+        if (!ACCOUNT_NAME_RE.test(userInput.toLowerCase())) {
+          showAuthError('Username must be 2–32 characters (a-z, 0-9, _ . -), starting with a letter or number.');
+          return;
+        }
+        if (passInput.length < 8) {
+          showAuthError('Password must be at least 8 characters.');
+          return;
+        }
+        if (passInput !== passConfirm) {
+          showAuthError('Passwords do not match.');
+          return;
+        }
+      }
+
+      const btn = document.getElementById('login-btn');
       try {
-        const btn = document.getElementById('login-btn');
-        btn.innerHTML = '<i class="ti ti-loader animate-spin"></i> Decrypting...';
-        btn.disabled = true;
+        if (btn) {
+          btn.innerHTML = isRegister
+            ? '<i class="ti ti-loader animate-spin"></i> Creating account…'
+            : '<i class="ti ti-loader animate-spin"></i> Signing in…';
+          btn.disabled = true;
+        }
 
         root = new Orto({ server: serverUrl });
-        try {
-          pair = await root.login(userInput, passInput);
-        } catch (e) {
-          if (e.otpRequired) {
-            const otp = prompt('Two-factor code from your authenticator app (or a recovery code):');
-            if (!otp || !otp.trim()) throw e;
-            pair = await root.login(userInput, passInput, { otp: otp.trim() });
-          } else {
-          if (e.status !== 404 || !confirm('No account "' + userInput + '" on this server. Create it?\n\nThere is no password reset: if you forget it, your data cannot be read. Download your recovery key from Settings once you are in.')) throw e;
+        if (isRegister) {
           pair = await root.login(userInput, passInput, { create: true });
+        } else {
+          try {
+            pair = await root.login(userInput, passInput);
+          } catch (e) {
+            if (e.otpRequired) {
+              const otp = prompt('Two-factor code from your authenticator app (or a recovery code):');
+              if (!otp || !otp.trim()) throw e;
+              pair = await root.login(userInput, passInput, { otp: otp.trim() });
+            } else {
+              throw e;
+            }
           }
         }
+        if (passConfirmEl) passConfirmEl.value = '';
         os = root.personal();
         isAuthenticated = true;
         window.os = os; window.pair = pair;
         if (demoCfg && pair.pub === demoCfg.user) setTimeout(() => showToast(`Demo account: random fake data, reset every ${demoCfg.hours} h.`), 800);
+        else if (isRegister) setTimeout(() => showToast('Account created! Download your recovery key from Settings.'), 800);
 
         initDashboard();
-        btn.innerHTML = '<i class="ti ti-lock-open"></i> Unlock Orto';
-        btn.disabled = false;
+        if (btn) btn.disabled = false;
+        renderAuthMode();
       } catch (e) {
         console.error("Login Error:", e);
-        alert("Login failed: " + e.message);
-        const btn = document.getElementById('login-btn');
-        if (btn) {
-          btn.innerHTML = '<i class="ti ti-lock-open"></i> Unlock Orto';
-          btn.disabled = false;
+        if (!isRegister && e.status === 404) {
+          if (registrationOpen) {
+            showAuthError(`No account "${userInput}" on this server.`, {
+              label: 'Register it',
+              onClick: () => setAuthMode('register')
+            });
+          } else {
+            showAuthError(`No account "${userInput}" on this server.`);
+          }
+        } else if (isRegister && e.status === 403) {
+          registrationOpen = false;
+          setAuthMode('login', { focus: false });
+          showAuthError(e.message || 'Registration is closed on this server.');
+        } else {
+          showAuthError((isRegister ? 'Registration failed: ' : 'Login failed: ') + e.message);
         }
+        if (btn) btn.disabled = false;
+        renderAuthMode();
       }
     }
 
@@ -6922,6 +7121,7 @@
         alert((warning ? warning + '\n\n' : '') + 'Password changed. Your old recovery key no longer works: sign in, then download the new one from Settings.');
         document.getElementById('user-input').value = name;
         document.getElementById('pass-input').value = '';
+        setAuthMode('login', { focus: false });
       } catch (e) { alert('Recovery failed: ' + e.message + (e.status ? '' : ' (nothing is lost: you can retry)')); }
     }
 
@@ -7035,10 +7235,10 @@
           if (noKeyBox) noKeyBox.classList.remove('hidden');
         }
       } else {
-        if (serverRow) serverRow.classList.remove('hidden'); document.getElementById('recover-row')?.classList.remove('hidden');
+        if (serverRow) serverRow.classList.remove('hidden');
         if (fnSection) fnSection.classList.add('hidden');
         if (classicForm) classicForm.classList.remove('hidden');
-        if (subtitle) subtitle.innerHTML = 'Self-hosted Workspace<br>Enter your master credentials to unlock.';
+        renderAuthMode();
         if (toggleBtn) {
           toggleBtn.textContent = 'Switch to Freenet Sovereign Identity';
           toggleBtn.href = isFreenet ? '#' : FREENET_ORTO_URL;
@@ -9111,8 +9311,12 @@ print("Welcome to Orto!")
       document.body.classList.remove('in-space');
       document.querySelectorAll('.nav-count').forEach((el) => { el.textContent = '0'; });
       updateSpaceUi(0);
+      authMode = 'login';
+      const passConfirmEl = document.getElementById('pass-confirm-input');
+      if (passConfirmEl) passConfirmEl.value = '';
+      clearAuthError();
       const loginBtn = document.getElementById('login-btn');
-      if (loginBtn) { loginBtn.innerHTML = '<i class="ti ti-lock-open"></i> Unlock Orto'; loginBtn.disabled = false; }
+      if (loginBtn) loginBtn.disabled = false;
 
       // In Freenet mode, remove #sk= from parent hash so reload doesn't auto-unlock
       if (window.parent !== window) {
@@ -11487,12 +11691,10 @@ print("Welcome to Orto!")
               <div class="cal-actions" style="justify-content:flex-start;margin-top:2px;flex-wrap:wrap;">
                 <button class="cal-btn" id="st-fn-copy-key"><i class="ti ti-copy"></i> Copy secret key</button>
                 <button class="cal-btn" id="st-fn-dl-key"><i class="ti ti-download"></i> Download backup (.txt)</button>
-                <button class="cal-btn" id="st-fn-copy-sync"><i class="ti ti-server"></i> Copy server sync${storedViso ? ' (Viso)' : ''}</button>
               </div>` : ''}
             </div>`;
           const btnCopy = fnBox.querySelector('#st-fn-copy-key');
           const btnDl = fnBox.querySelector('#st-fn-dl-key');
-          const btnSync = fnBox.querySelector('#st-fn-copy-sync');
           if (btnCopy) btnCopy.onclick = async () => {
             try {
               await navigator.clipboard.writeText(storedSecret);
@@ -11503,15 +11705,6 @@ print("Welcome to Orto!")
           };
           if (btnDl) btnDl.onclick = () => {
             download(new Blob([`Orto Sovereign Freenet Key: Keep this safe!\n${storedSecret}\n`], { type: 'text/plain' }), 'orto-freenet-key.txt');
-          };
-          if (btnSync) btnSync.onclick = async () => {
-            const text = exportServerSync();
-            try {
-              await navigator.clipboard.writeText(text);
-              showToast('Server sync env copied (replace user with your server username)');
-            } catch (_) {
-              alert(text);
-            }
           };
           return;
         }
@@ -11769,6 +11962,11 @@ ${codes}
       demoReadyPromise = fetch((serverUrl || '') + '/api/config')
         .then(r => r.ok ? r.json() : null)
         .then(j => {
+          if (j && j.registration === 'closed') {
+            registrationOpen = false;
+            if (authMode === 'register') authMode = 'login';
+            if (!currentModeIsFreenet) renderAuthMode();
+          }
           demoCfg = j?.demo || null;
           if (demoCfg) {
             document.getElementById('demo-row')?.classList.remove('hidden');
@@ -11780,6 +11978,7 @@ ${codes}
     }
     function demoLogin() {
       if (!demoCfg) return;
+      setAuthMode('login', { focus: false });
       document.getElementById('user-input').value = demoCfg.user;
       document.getElementById('pass-input').value = demoCfg.pass;
       login();
@@ -13615,6 +13814,11 @@ ${codes}
       try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (_) {}
     }
 
+    document.getElementById('tab-login').addEventListener('click', () => setAuthMode('login'));
+    document.getElementById('tab-register').addEventListener('click', () => setAuthMode('register'));
+    for (const id of ['user-input', 'pass-input', 'pass-confirm-input']) {
+      document.getElementById(id)?.addEventListener('input', clearAuthError);
+    }
     document.getElementById('user-input').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         if (e.isComposing || e.keyCode === 229) return;
@@ -13623,6 +13827,14 @@ ${codes}
       }
     });
     document.getElementById('pass-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        if (authMode === 'register' && registrationOpen) document.getElementById('pass-confirm-input')?.focus();
+        else login();
+      }
+    });
+    document.getElementById('pass-confirm-input').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         if (e.isComposing || e.keyCode === 229) return;
         e.preventDefault();
@@ -13730,25 +13942,6 @@ ${codes}
       document.getElementById('login-screen')?.classList.remove('hidden');
       renderLoginMode();
     }
-// Sync Orto server ↔ Freenet (the server uses the logged-in user, no key in the request)
-async function syncFreenet() {
-  if (!os) return showToast('Log in first');
-  if (os.mode === 'freenet') return showToast('Freenet mode syncs on its own');
-  showToast('Syncing with Freenet…');
-  try {
-    const r = await os._json('POST', '/freenet-sync');
-    showToast(`Freenet sync complete: ${r.pulled} received, ${r.pushed} sent`);
-  } catch (e) { showToast('Freenet sync failed: ' + e.message); }
-}
-window.syncFreenet = syncFreenet;
-// Console helper: exportServerSync() prints the env vars that make a server sync this Freenet login (incl. a Viso persona vault)
-window.exportServerSync = () => {
-  const sk = safeStore.getItem('orto_freenet_secret'), viso = safeStore.getItem('orto_viso_session');
-  if (!sk) return 'Sign in with a Freenet key or Viso first';
-  const text = `ORTO_FREENET_SYNC=${window.os?.username || '<user>'}:${sk}` + (viso ? `\nORTO_FREENET_VISO=${viso}` : '');
-  navigator.clipboard?.writeText(text).catch(() => {});
-  return text;
-};
   </script>
 </body>
 

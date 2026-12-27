@@ -921,14 +921,19 @@ ZXJQZe4ogW73nc9sNIe5EHwEHzdcYSQQjIz915n1dQc02U7Wpc3/CfsvQ6U8
   assert.equal((await iu.readSecrets()).length, 4); // the trashed one stays in the trash
 }
 
-console.log('Freenet sync button');
+console.log('Web auth UI & Freenet sync removed');
 {
-  const { createIdentity, identityFile } = await import('./freenet-sync.js');
   const fu = await client('fnsync', 'pw');
-  await assert.rejects(fu._json('POST', '/freenet-sync'), { status: 409 }); // no identity on this server
-  createIdentity(dir);
-  await assert.rejects(fu._json('POST', '/freenet-sync'), { status: 403 }); // several accounts, one vault: never mix them
-  fs.rmSync(identityFile(dir));
+  await assert.rejects(fu._json('POST', '/freenet-sync'), { status: 404 });
+  const cfg = await (await fetch(url + '/api/config')).json();
+  assert.equal(cfg.registration, 'open');
+  const html = fs.readFileSync('web/index.html', 'utf8');
+  for (const needle of ['id="auth-mode-tabs"', 'id="tab-login"', 'id="tab-register"', 'id="pass-confirm-input"', 'id="auth-error"']) {
+    assert(html.includes(needle), `web/index.html missing ${needle}`);
+  }
+  for (const removed of ['syncFreenet', 'exportServerSync', 'st-fn-copy-sync', '/freenet-sync']) {
+    assert(!html.includes(removed), `web/index.html should not contain ${removed}`);
+  }
 }
 
 console.log('Inline handlers of the web app');

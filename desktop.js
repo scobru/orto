@@ -1,6 +1,6 @@
 // Desktop launcher: starts a local Orto server (data in the OS user folder) and opens it in its own window.
 // Used by the executables from .github/workflows/desktop.yml (sea.cjs); also: node desktop.js
-// Server commands work here too, on the same data: Orto freenet-identity --new | freenet-sync | backup <folder>
+// Server commands work here too, on the same data: Orto remote-login <url> --user <name> | remote-sync | backup <folder>
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,12 +12,11 @@ const dataDir = process.env.ORTO_DATA ||= (p === 'win32' ? path.join(process.env
   : p === 'darwin' ? path.join(home, 'Library', 'Application Support', 'Orto')
   : path.join(process.env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'orto'));
 
-if (/^(freenet-|remote-|backup$)/.test(process.argv[2] || '')) { // hand the command to server.js's own CLI (it checks argv[1])
+if (/^(remote-|backup$)/.test(process.argv[2] || '')) { // hand the command to server.js's own CLI (it checks argv[1])
   process.argv[1] = fileURLToPath(new URL('./server.js', import.meta.url));
   await import('./server.js');
 } else {
   const { createServer } = await import('./server.js');
-  const { loadIdentity } = await import('./freenet-sync.js');
   const port = Number(process.env.PORT || 8787), url = `http://127.0.0.1:${port}`;
   // A Chromium browser in --app mode is a window without tabs or address bar; with none installed, the default browser.
   const env = process.env;
@@ -33,11 +32,7 @@ if (/^(freenet-|remote-|backup$)/.test(process.argv[2] || '')) { // hand the com
     : p === 'win32' ? ['cmd', ['/c', 'start', '', url]] : [p === 'darwin' ? 'open' : 'xdg-open', [url]]),
     { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
 
-  // Two optional syncs, each on once set up:
-  // - with another Orto server, e.g. your VPS (Orto remote-login https://your-server --user <name>), over HTTPS;
-  // - with Freenet (Orto freenet-identity --new): needs fdev and a running Freenet node. The account is the only one in
-  //   this data folder, or ORTO_FREENET_USER when there are several.
-  // shortcut: fdev runs synchronously, so the local UI waits while a Freenet sync runs; move to a worker if that bites.
+  // Optional sync with another Orto server, e.g. your VPS (Orto remote-login https://your-server --user <name>), over HTTPS.
   const lastErr = {};
   const run = async (what, fn) => {
     try { const r = await fn(); if (r?.pulled || r?.pushed) console.log(what + ' sync:', JSON.stringify(r)); lastErr[what] = ''; }
@@ -45,7 +40,6 @@ if (/^(freenet-|remote-|backup$)/.test(process.argv[2] || '')) { // hand the com
   };
   const syncAll = async () => {
     await run('Server', () => server.remoteSync());
-    if (loadIdentity(dataDir)) await run('Freenet', () => server.freenetSync(process.env.ORTO_FREENET_USER));
   };
 
   const server = createServer({ dataDir });
@@ -56,6 +50,6 @@ if (/^(freenet-|remote-|backup$)/.test(process.argv[2] || '')) { // hand the com
   server.listen(port, '127.0.0.1', () => {
     console.log(`Orto on ${url}\nData: ${dataDir}\nClose this window to stop it.`);
     open();
-    syncAll(); setInterval(syncAll, Number(process.env.ORTO_SYNC_MIN || process.env.ORTO_FREENET_SYNC_MIN || 5) * 60000).unref();
+    syncAll(); setInterval(syncAll, Number(process.env.ORTO_SYNC_MIN || 5) * 60000).unref();
   });
 }

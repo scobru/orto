@@ -41,6 +41,64 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 
+// Pure SQLite last-write-wins sync helpers for server-to-server sync (/api/sync, remote-sync)
+const SYNC_COLLS = ['vault', 'projects', 'calendar', 'tasks', 'bookmarks', 'contacts', 'secrets', 'feeds', 'files', 'shares']; // encrypted ones; public `posts` are not replicated
+const rowKey = (r) => `${r.coll}:${r.soul}`;
+const wrapForDb = (data) => {
+  if (typeof data === 'string' && data.startsWith('{')) {
+    try {
+      const o = JSON.parse(data);
+      if (o && typeof o === 'object' && !Array.isArray(o)) return data;
+    } catch (_) {}
+  }
+  return JSON.stringify({ data: String(data ?? ''), encrypted: true });
+};
+const hasTombstones = (db) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tombstones'").get();
+function exportState(db, userId) {
+  const ph = SYNC_COLLS.map(() => '?').join(','), records = {};
+  for (const r of db.prepare(`SELECT coll, soul, data, updated_at FROM records WHERE user_id = ? AND coll IN (${ph})`).all(userId, ...SYNC_COLLS))
+    records[rowKey(r)] = { data: r.data, updated_at: r.updated_at, deleted: false };
+  if (hasTombstones(db)) for (const t of db.prepare(`SELECT coll, soul, updated_at FROM tombstones WHERE user_id = ? AND coll IN (${ph})`).all(userId, ...SYNC_COLLS))
+    records[rowKey(t)] ??= { data: '', updated_at: t.updated_at, deleted: true };
+  return { records };
+}
+function applyState(db, userId, vault) {
+  const get = db.prepare('SELECT updated_at FROM records WHERE user_id = ? AND coll = ? AND soul = ?');
+  const put = db.prepare('INSERT INTO records VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id, coll, soul) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at');
+  const del = db.prepare('DELETE FROM records WHERE user_id = ? AND coll = ? AND soul = ?');
+  const withTombs = hasTombstones(db);
+  const getTomb = withTombs ? db.prepare('SELECT updated_at FROM tombstones WHERE user_id = ? AND coll = ? AND soul = ?') : null;
+  const putTomb = withTombs ? db.prepare('INSERT INTO tombstones VALUES (?, ?, ?, ?) ON CONFLICT (user_id, coll, soul) DO UPDATE SET updated_at = excluded.updated_at') : null;
+  const delTomb = withTombs ? db.prepare('DELETE FROM tombstones WHERE user_id = ? AND coll = ? AND soul = ?') : null;
+  let n = 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const [k, r] of Object.entries(vault.records || {})) {
+      const i = k.indexOf(':');
+      if (i <= 0) continue;
+      const coll = k.slice(0, i), soul = k.slice(i + 1);
+      if (!SYNC_COLLS.includes(coll)) continue;
+      const cur = get.get(userId, coll, soul);
+      const curTomb = getTomb ? getTomb.get(userId, coll, soul) : null;
+      const curTs = Math.max(cur ? cur.updated_at : -1, curTomb ? curTomb.updated_at : -1);
+      if (curTs >= r.updated_at) continue;
+      if (r.deleted) {
+        del.run(userId, coll, soul);
+        if (putTomb) putTomb.run(userId, coll, soul, r.updated_at);
+      } else {
+        put.run(userId, coll, soul, wrapForDb(r.data), r.updated_at);
+        if (delTomb) delTomb.run(userId, coll, soul);
+      }
+      n++;
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch (_) {}
+    throw e;
+  }
+  return n;
+}
+
 // TOTP (RFC 6238: HMAC-SHA1, 30 s steps, 6 digits), for two-factor sign-in
 const OTP_REQUIRED = 'Two-factor code required';
 const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -505,27 +563,15 @@ export function createServer(opts = {}) {
       if (off || full) throw new HttpError(403, 'Not available in the demo');
     }
 
-    if (a === 'sync') { // server-to-server sync without Freenet (desktop <-> VPS): the whole encrypted state out, a last-write-wins merge in
-      const fsync = await import('./freenet-sync.js');
-      if (req.method === 'GET') return json(200, fsync.exportState(db, u.user_id));
+    if (a === 'sync') { // server-to-server sync (desktop <-> VPS): the whole encrypted state out, a last-write-wins merge in
+      if (req.method === 'GET') return json(200, exportState(db, u.user_id));
       if (req.method === 'POST') {
         const { records } = await readJson(req, 256e6), now = Date.now() + 864e5; // a clock a day ahead at most: a bad stamp cannot pin a record forever
         if (!records || typeof records !== 'object') throw new HttpError(400, 'records required');
         const ok = Object.fromEntries(Object.entries(records).filter(([k, r]) => k.length <= 300 && r && Number.isFinite(r.updated_at) && r.updated_at <= now && (r.deleted === true || (typeof r.data === 'string' && r.data.startsWith('{')))));
-        return json(200, { applied: fsync.applyState(db, u.user_id, { records: ok }) });
+        return json(200, { applied: applyState(db, u.user_id, { records: ok }) });
       }
       throw new HttpError(405, 'Method not allowed');
-    }
-
-    if (a === 'freenet-sync' && req.method === 'POST') {
-      if (!(await import('./freenet-sync.js')).loadIdentity(dataDir)) throw new HttpError(409, 'Freenet is not set up on this server (see "Server-side Freenet Sync" in the README)');
-      // the server has one Freenet vault: with several accounts only the configured one may use it, or their records would mix
-      const conf = env.ORTO_FREENET_SYNC || '', owner = (conf.includes(':') ? conf.slice(0, conf.lastIndexOf(':')) : env.ORTO_FREENET_USER || '').trim().toLowerCase();
-      if (owner ? u.name !== owner : db.prepare("SELECT COUNT(*) AS n FROM users WHERE name NOT LIKE '~%'").get().n > 1) throw new HttpError(403, 'The Freenet vault of this server belongs to another account');
-      try { return json(200, await server.freenetSync(u.name)); } catch (e) {
-        console.error('Freenet sync failed:', e.message);
-        throw new HttpError(502, 'Could not reach Freenet: check that the node is running (details in the server log)');
-      }
     }
 
     if (a === 'keys') { // the user's ECDH key pair for shared spaces: public in clear, private sealed with their own key (created by the client at login)
@@ -964,15 +1010,7 @@ ${posts.map((p) => {
     fs.cpSync(filesDir, path.join(out, 'files'), { recursive: true, filter: (f) => !f.endsWith('.part') && !f.includes('.tmp.') });
     return out;
   };
-  // Optional Freenet replication (see freenet-sync.js): SQLite stays the primary store, this only merges rows in and out.
-  server.freenetSync = async (userName) => {
-    const users = userName ? [q.userByName.get(String(userName).trim().toLowerCase())].filter(Boolean)
-      : db.prepare("SELECT * FROM users WHERE name NOT LIKE '~%'").all(); // no name: the only account (desktop, one user)
-    const user = users.length === 1 ? users[0] : null;
-    if (!user || user.name.startsWith('~')) throw new Error(userName ? 'Unknown user: ' + userName : 'no single account to sync: create one, or name it (--user / ORTO_FREENET_USER)');
-    return (await import('./freenet-sync.js')).sync(db, dataDir, user.id);
-  };
-  // Sync with another Orto server without Freenet (desktop <-> VPS). <data>/remote.json, written by remoteLogin, holds the
+  // Sync with another Orto server (desktop <-> VPS). <data>/remote.json, written by remoteLogin, holds the
   // server URL, the account name, a session and the login secret (it signs in, it cannot decrypt): keep it private.
   const remoteFile = path.join(dataDir, 'remote.json');
   const remoteLogin = async (r, otp) => {
@@ -1009,15 +1047,13 @@ ${posts.map((p) => {
         return out;
       }
     };
-    const fsync = await import('./freenet-sync.js');
     // shortcut: the whole state travels both ways each round; send only rows changed since the last round if accounts grow large
-    const pulled = fsync.applyState(db, user.id, await call('GET'));
-    const { applied: pushed } = await call('POST', fsync.exportState(db, user.id));
+    const pulled = applyState(db, user.id, await call('GET'));
+    const { applied: pushed } = await call('POST', exportState(db, user.id));
     return { server: r.server, pulled, pushed };
   };
   server.dataDir = dataDir;
 
-  if (process.env.ORTO_FREENET_NODE && !process.env.FREENET_NODE_URL) process.env.FREENET_NODE_URL = process.env.ORTO_FREENET_NODE;
   return server;
 }
 
@@ -1030,21 +1066,11 @@ async function askHidden(prompt) {
 
 // realpath: npx / npm link start us through a symlink in node_modules/.bin
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
-  if (/^(freenet|remote)-/.test(process.argv[2] || '')) { // node server.js freenet-identity [--new | --import <64 hex>] | freenet-sync --user <name>
-    const fs_ = await import('./freenet-sync.js'), arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : undefined; };
+  if (/^remote-/.test(process.argv[2] || '')) { // node server.js remote-login <https://server> --user <name> | remote-sync
+    const arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : undefined; };
     const srv = createServer();
     try {
-      if (process.argv[2] === 'freenet-identity') {
-        let id = fs_.loadIdentity(srv.dataDir);
-        if (process.argv.includes('--new') || arg('--import')) {
-          if (id && !process.argv.includes('--force')) throw new Error('An identity already exists (add --force to replace it; back up its key first).');
-          id = fs_.createIdentity(srv.dataDir, arg('--import'));
-        }
-        if (!id) throw new Error('No identity yet: use --new or --import <64 hex>');
-        console.log(JSON.stringify({ publicKey: id.pub, blogKey: fs_.blogKey(id), secretKey: process.argv.includes('--show-secret') ? id.secret : '(hidden: add --show-secret to print it, then back it up)' }, null, 2));
-      } else if (process.argv[2] === 'freenet-sync') {
-        console.log(JSON.stringify(await srv.freenetSync(arg('--user')), null, 2));
-      } else if (process.argv[2] === 'remote-login') { // remote-login <https://server> --user <name> [--otp <code>]; password: prompt or ORTO_PASS
+      if (process.argv[2] === 'remote-login') { // remote-login <https://server> --user <name> [--otp <code>]; password: prompt or ORTO_PASS
         const url = process.argv[3], name = arg('--user');
         if (!url || !name) throw new Error('Usage: remote-login <https://server> --user <name> [--otp <code>]');
         const pass = process.env.ORTO_PASS || await askHidden('Password: ');
@@ -1064,27 +1090,6 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(file
   const port = Number(process.env.PORT || 8787), host = process.env.HOST || '127.0.0.1';
   const srv = createServer();
   srv.listen(port, host, () => console.log(`Orto server on http://${host}:${port}`));
-  const fnSync = settings.ORTO_FREENET_SYNC || process.env.ORTO_FREENET_SYNC; // "<user>:<64-hex secret>" (or just the secret + ORTO_FREENET_USER)
-  if (fnSync) {
-    const fs_ = await import('./freenet-sync.js'), i = fnSync.lastIndexOf(':');
-    const name = (i > 0 ? fnSync.slice(0, i) : process.env.ORTO_FREENET_USER || '').trim(), secret = (i > 0 ? fnSync.slice(i + 1) : fnSync).trim();
-    if (!/^[0-9a-fA-F]{64}$/.test(secret)) console.error('ORTO_FREENET_SYNC ignored: expected <user>:<64 hex secret>');
-    else {
-      let deleg = null; // ORTO_FREENET_VISO = the browser's `orto_viso_session` JSON ({persona, appPath, cert}): sync the Viso persona's vault instead of the plain-key one
-      try { deleg = (settings.ORTO_FREENET_VISO || process.env.ORTO_FREENET_VISO) ? JSON.parse(settings.ORTO_FREENET_VISO || process.env.ORTO_FREENET_VISO) : null; } catch (_) { console.error('ORTO_FREENET_VISO ignored: not valid JSON'); }
-      let id = fs_.loadIdentity(srv.dataDir);
-      if (id?.secret !== secret.toLowerCase() || JSON.stringify(id?.deleg ?? null) !== JSON.stringify(deleg && { persona: String(deleg.persona).toLowerCase(), appPath: deleg.appPath, cert: deleg.cert })) {
-        id = fs_.createIdentity(srv.dataDir, secret);
-        try { if (deleg) fs_.setDelegation(srv.dataDir, id, deleg); } catch (e) { console.error('ORTO_FREENET_VISO ignored:', e.message); fs_.createIdentity(srv.dataDir, secret); }
-      }
-      let last = '';
-      const round = async () => {
-        try { const r = await srv.freenetSync(name || undefined); console.log('Freenet sync:', JSON.stringify(r)); last = ''; }
-        catch (e) { if (e.message !== last) console.warn('Freenet sync skipped:', (last = e.message)); }
-      };
-      round(); setInterval(round, Number(process.env.ORTO_FREENET_SYNC_MIN || 5) * 60000).unref();
-    }
-  }
   if (!(settings.ORTO_ADMIN_PASS || '').length) console.log('Admin panel off (set ORTO_ADMIN_PASS, min 8 chars, to use /admin)');
   if (!['', '0', 'false', undefined].includes(settings.ORTO_DEMO)) console.log('Demo account on: user demo, password demo (reset every ' + (settings.ORTO_DEMO_HOURS || 3) + ' h)');
 }
