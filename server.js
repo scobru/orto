@@ -305,8 +305,21 @@ export function createServer(opts = {}) {
     yield buf + ']';
   }
   const sendList = (res, uid, coll) => {
+    const gen = listJson(uid, coll);
+    const first = gen.next();
+    if (first.done) {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': 2 });
+      return void res.end('[]');
+    }
+    const second = gen.next();
+    if (second.done) {
+      const buf = Buffer.from(first.value);
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': buf.length });
+      return void res.end(buf);
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    return pipeline(Readable.from(listJson(uid, coll), { highWaterMark: 1 }), res).catch((e) => { if (e.code !== 'ERR_STREAM_PREMATURE_CLOSE') throw e; });
+    function* rest() { yield first.value; yield second.value; yield* gen; }
+    return pipeline(Readable.from(rest(), { highWaterMark: 1 }), res).catch((e) => { if (e.code !== 'ERR_STREAM_PREMATURE_CLOSE') throw e; });
   };
   const listeners = new Map(); // user_id -> Set<ServerResponse>
   const emit = (uid, evt) => {
@@ -512,7 +525,11 @@ export function createServer(opts = {}) {
   async function api(req, res, url) {
     let parts = url.pathname.split('/').slice(2).map(safeDecode); // after /api
     let [a, b, c] = parts;
-    const json = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+    const json = (status, body) => {
+      const buf = Buffer.from(JSON.stringify(body));
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': buf.length });
+      res.end(buf);
+    };
     for (const p of parts) if (!SEG.test(p)) throw new HttpError(400, 'Bad path');
 
     if (a === 'health') return json(200, { ok: true, name: 'orto' });
@@ -692,7 +709,7 @@ export function createServer(opts = {}) {
     }
 
     if (a === 'events') { // live updates of the user's own collections (SSE)
-      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
       res._actorId = actorId; res._session = session;
       res.write(': ok\n\n');
       let set = listeners.get(u.user_id);
@@ -979,10 +996,13 @@ ${posts.map((p) => {
     } catch (e) {
       if (!(e instanceof HttpError)) console.error(e);
       if (res.headersSent) return res.end();
-      res.writeHead(e.status || 500, { 'Content-Type': 'application/json', Connection: 'close' });
-      res.end(JSON.stringify({ error: e.status ? e.message : 'Internal error' }));
+      const payload = Buffer.from(JSON.stringify({ error: e.status ? e.message : 'Internal error' }));
+      res.writeHead(e.status || 500, { 'Content-Type': 'application/json', 'Content-Length': payload.length, ...(!req.complete && { Connection: 'close' }) });
+      res.end(payload);
     }
   });
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
   server.on('close', () => db.close());
   // Public demo: wipe the demo account and refill it with random fake data through the normal API (so it is encrypted like real data).
   // Never touches a user named "demo" that has another password: that is a real account.

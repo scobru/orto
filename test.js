@@ -1225,6 +1225,7 @@ console.log('17. Server-to-server sync (desktop <-> VPS)');
   assert.deepEqual(await desk.remoteSync(), { server: url, pulled: 0, pushed: 0 }); // nothing new either way
   const far = await vps._json('POST', '/sync', { records: { 'calendar:x': { data: '{"data":"e1.x"}', updated_at: Date.now() + 1e10, deleted: false } } });
   assert.equal(far.applied, 0); // a stamp from the future is refused
+  desk.closeAllConnections();
   desk.close();
 }
 
@@ -1295,7 +1296,30 @@ console.log('18. Multi-blog reader, parseBlogTarget & E2EE followed blogs');
   assert.equal(blogPage.status, 200);
   assert.match(blogPage.headers.get('content-type') || '', /text\/html/);
   assert.match(await blogPage.text(), /Orto Blogs/);
+  srv2.closeAllConnections();
   srv2.close();
+}
+
+console.log('HTTP/2 & reverse-proxy response hygiene');
+{
+  assert.equal(server.keepAliveTimeout, 65000);
+  assert.equal(server.headersTimeout, 66000);
+  const cfgRes = await fetch(url + '/api/config');
+  assert.equal(cfgRes.status, 200);
+  assert.match(cfgRes.headers.get('content-length') || '', /^\d+$/);
+  const hu = await client('http-hygiene', 'pw');
+  await hu.writeVaultNote({ title: 'Single chunk', body: 'ok' });
+  const listRes = await fetch(url + '/api/c/vault', { headers: { Authorization: 'Bearer ' + hu.token } });
+  assert.equal(listRes.status, 200);
+  assert.match(listRes.headers.get('content-length') || '', /^\d+$/);
+  assert.equal((await listRes.json()).length, 1);
+  const ac = new AbortController();
+  const evRes = await fetch(url + '/api/events', { headers: { Authorization: 'Bearer ' + hu.token }, signal: ac.signal });
+  assert.equal(evRes.status, 200);
+  assert.equal(evRes.headers.get('x-accel-buffering'), 'no');
+  assert.equal(evRes.headers.get('content-type'), 'text/event-stream');
+  ac.abort();
+  await evRes.body?.cancel().catch(() => {});
 }
 
 // A syntax error in the page's inline script blanks the whole web app.
@@ -1309,5 +1333,6 @@ for (const [, attrs = '', code] of fs.readFileSync(new URL('./web/index.html', i
 
 console.log('ok - all tests passed');
 clients.forEach(c => c.close());
+server.closeAllConnections();
 server.close();
 try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}

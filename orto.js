@@ -1406,11 +1406,23 @@ export class Orto {
     }
     const isBytes = body instanceof Uint8Array;
     if (this._space && /^\/(c|files|events)(\/|\?|$)/.test(path)) path = '/sp/' + this._space + path; // a space view: same calls, the space's data
-    const r = await fetch(this.server + '/api' + path, {
-      method, signal,
-      headers: { ...(this.token && { Authorization: 'Bearer ' + this.token }), ...(body !== undefined && !isBytes && { 'Content-Type': 'application/json' }), ...headers },
-      body: body === undefined ? undefined : isBytes ? body : JSON.stringify(body)
-    });
+    const retryable = method === 'GET' && !/^(\/sp\/[^/]+)?\/events(\/|\?|$)/.test(path) && !signal?.aborted;
+    let r;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        r = await fetch(this.server + '/api' + path, {
+          method, signal,
+          headers: { ...(this.token && { Authorization: 'Bearer ' + this.token }), ...(body !== undefined && !isBytes && { 'Content-Type': 'application/json' }), ...headers },
+          body: body === undefined ? undefined : isBytes ? body : JSON.stringify(body)
+        });
+        break;
+      } catch (e) {
+        if (signal?.aborted || !retryable || attempt >= 2) {
+          throw new Error(`${method} /api${path}: ${e?.message || 'network error'}`, { cause: e });
+        }
+        await new Promise((res) => setTimeout(res, 250 * (attempt + 1)));
+      }
+    }
     if (!r.ok) {
       const j = await r.json().catch(() => ({}));
       throw Object.assign(new Error(j.error || 'HTTP ' + r.status), { status: r.status });
@@ -1470,7 +1482,7 @@ export class Orto {
       for (let first = true; !this._closed; first = false) {
         try {
           const r = await this._fetch('GET', '/events', undefined, this._abort.signal);
-          if (!first) for (const s of this._subs) s.sync().catch(() => {}); // missed events while offline
+          if (!first) chunked([...this._subs], (s) => s.sync().catch(() => {}), 3).catch(() => {}); // missed events while offline
           const dec = new TextDecoder(); let buf = '';
           for await (const chunk of r.body) {
             buf += dec.decode(chunk, { stream: true });
