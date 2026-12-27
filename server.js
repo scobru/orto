@@ -709,7 +709,7 @@ export function createServer(opts = {}) {
     }
 
     if (a === 'events') { // live updates of the user's own collections (SSE)
-      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
       res._actorId = actorId; res._session = session;
       res.write(': ok\n\n');
       let set = listeners.get(u.user_id);
@@ -969,11 +969,20 @@ ${posts.map((p) => {
     // the SDK and vendored ML-KEM-768 helper live next to this file so the CLI and browser share one copy
     const isRootSdk = (rel === '/orto.js' || rel === '/ml-kem768.js') && root === webDir;
     const file = isRootSdk ? path.join(here, rel.slice(1)) : path.normalize(path.join(root, rel));
-    if ((!isRootSdk && !file.startsWith(root + path.sep)) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
+    let stat;
+    try { stat = fs.statSync(file); } catch (_) {}
+    if ((!isRootSdk && !file.startsWith(root + path.sep)) || !stat || !stat.isFile()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Length': 9 });
       return res.end('Not found');
     }
-    const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' };
+    const longCache = root !== webDir || rel.startsWith('/vendor/');
+    const cacheControl = longCache ? 'public, max-age=86400' : 'no-cache';
+    const etag = `W/"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+    if (String(req.headers['if-none-match'] || '').split(',').some((t) => t.trim() === etag)) {
+      res.writeHead(304, { 'Cache-Control': cacheControl, ETag: etag });
+      return void res.end();
+    }
+    const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Content-Length': stat.size, 'Cache-Control': cacheControl, ETag: etag, 'X-Content-Type-Options': 'nosniff' };
     // the app embeds /models/gist/host.html in a sandboxed iframe (opaque origin, no keys), so only the app's own pages refuse framing
     if (root === webDir) Object.assign(headers, { 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'" });
     res.writeHead(200, headers);

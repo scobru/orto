@@ -5055,7 +5055,7 @@
           <select id="sec-kind" onchange="secKind(this.value)">
             <option value="">All</option><option value="password">Passwords</option><option value="api">API keys</option><option value="note">Notes</option>
           </select>
-<button class="cal-btn" onclick="document.getElementById('sec-file').click()" title="CSV export from 1Password, Proton Pass, Bitwarden, LastPass, Chrome or Firefox, or a Proton Pass ZIP / PGP export"><i class="ti ti-upload"></i> Import</button>
+<button class="cal-btn" onclick="document.getElementById('sec-file').click()" title="CSV export from 1Password, Proton Pass, Bitwarden, LastPass, Chrome or Firefox, a Proton Pass ZIP / PGP export, or an Orto backup .zip / .json"><i class="ti ti-upload"></i> Import</button>
           <input type="file" id="sec-file" accept=".csv,.zip,.pgp,.json,text/csv,application/zip" class="hidden" onchange="secImport(this)">
 <button class="cal-btn" onclick="loadDemo('secrets')" title="Add a few example entries (safe to click twice)"><i class="ti ti-sparkles"></i> Examples</button>
           <button class="cal-btn primary" onclick="secEdit()"><i class="ti ti-plus"></i> Add</button>
@@ -10504,6 +10504,7 @@ print("Welcome to Orto!")
       const run = async (bytes, passphrase) => {
         showToast('Encrypting passwords…');
         const r = await os.importSecretsFile(bytes, { passphrase });
+        await os.syncSubscriptions();
         showToast('Imported ' + r.imported + (r.skipped ? ', ' + r.skipped + ' already here' : '') + (r.failed ? ', ' + r.failed + ' failed' : '') + (passphrase ? '' : '. Now delete the export file: it is not encrypted.'));
       };
       try {
@@ -11660,10 +11661,17 @@ print("Welcome to Orto!")
           const r = isZip
             ? await os.importZip(file, { onProgress: ({ done, total, name }) => { if (total) showToast(`Importing file ${done}/${total}: ${name}…`); } })
             : await os.importAll(JSON.parse(await file.text()));
-          showToast(`Imported ${r.records} items, ${r.posts} posts, ${r.files} files`);
+          await os.syncSubscriptions();
+          if (r.failed?.length) {
+            console.warn('Import failures:', r.failed);
+            showToast(`Imported ${r.records} items, ${r.posts} posts, ${r.files} files (${r.failed.length} failed)`);
+          } else {
+            showToast(`Imported ${r.records} items, ${r.posts} posts, ${r.files} files`);
+          }
           if (mediaMode) renderMedia();
           else if (filesMode) renderFiles();
-          else os.listFiles().then(files => { filesCache = files; updateFileCounts(files); }).catch(() => {});
+          else os.listFiles().then(files => { filesCache = files; updateFileCounts(files); scheduleLauncherRender(); }).catch(() => {});
+          scheduleLauncherRender();
         }
         catch (err) { showToast(err.message); }
       };

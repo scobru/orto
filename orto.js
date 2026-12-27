@@ -251,23 +251,56 @@ async function pgpDecrypt(armored, passphrase) {
   return lit.body.slice(6 + lit.body[1]); // format, name length, name, date
 }
 
+function parseOrtoSecrets(data) {
+  if (!['orto-export', 'zenos-export'].includes(data?.format)) return null;
+  const list = Array.isArray(data.collections?.secrets) ? data.collections.secrets : [];
+  return list
+    .filter(s => s && String(s.name || '').trim() && s.secret !== undefined && s.secret !== null && s.secret !== '')
+    .map(s => ({
+      name: String(s.name).trim(),
+      kind: ['password', 'api', 'note'].includes(s.kind) ? s.kind : 'password',
+      username: s.username || '',
+      secret: String(s.secret),
+      url: s.url || '',
+      notes: s.notes || '',
+      tags: asList(s.tags).map(t => t.replace(/^#/, '')),
+      createdAt: s.createdAt || Date.now(),
+      trash: !!s.trash
+    }));
+}
+
 /**
- * Parse any supported password export: a CSV, or a Proton Pass ZIP / PGP / JSON export. Bytes in, writeSecret() inputs out.
- * An encrypted export without `passphrase` throws an error with code 'PASSPHRASE_REQUIRED'.
+ * Parse any supported password export: a CSV, a Proton Pass ZIP / PGP / JSON export, or an Orto backup ZIP / JSON export.
+ * Bytes in, writeSecret() inputs out. An encrypted export without `passphrase` throws an error with code 'PASSPHRASE_REQUIRED'.
  */
 export async function parseSecretsFile(bytes, { passphrase = '' } = {}) {
   if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] < 5) {
     const files = await readZip(bytes);
     const name = ['data.pgp', 'data.json'].map(n => [...files.keys()].find(k => k === n || k.endsWith('/' + n))).find(Boolean);
-    if (!name) throw new Error('Not a Proton Pass export: no data.pgp or data.json in the ZIP.');
-    return parseSecretsFile(files.get(name), { passphrase });
+    if (name) return parseSecretsFile(files.get(name), { passphrase });
+    if (files.has('orto-backup.json')) return parseSecretsFile(files.get('orto-backup.json'), { passphrase });
+    for (const [entryName, val] of files) {
+      if (!entryName.toLowerCase().endsWith('.json')) continue;
+      try {
+        const parsed = JSON.parse(new TextDecoder().decode(val));
+        const ortoSecrets = parseOrtoSecrets(parsed);
+        if (ortoSecrets !== null) return ortoSecrets;
+      } catch (_) {}
+    }
+    throw new Error('Not a Proton Pass or Orto backup export: no data.pgp, data.json, or orto-backup.json in the ZIP.');
   }
   const text = new TextDecoder().decode(bytes).trimStart();
   if (text.startsWith('-----BEGIN PGP MESSAGE-----')) {
     if (!passphrase) throw Object.assign(new Error('This export is encrypted: its passphrase is required.'), { code: 'PASSPHRASE_REQUIRED' });
     return parseSecretsFile(await pgpDecrypt(text, passphrase));
   }
-  return text.startsWith('{') ? parseProtonPass(text) : parseSecretsCsv(text);
+  if (text.startsWith('{')) {
+    const parsed = JSON.parse(text);
+    const ortoSecrets = parseOrtoSecrets(parsed);
+    if (ortoSecrets !== null) return ortoSecrets;
+    return parseProtonPass(text);
+  }
+  return parseSecretsCsv(text);
 }
 
 /** Random password from the platform CSPRNG. `symbols:false` for sites that reject them. */
@@ -1406,7 +1439,8 @@ export class Orto {
     }
     const isBytes = body instanceof Uint8Array;
     if (this._space && /^\/(c|files|events)(\/|\?|$)/.test(path)) path = '/sp/' + this._space + path; // a space view: same calls, the space's data
-    const retryable = method === 'GET' && !/^(\/sp\/[^/]+)?\/events(\/|\?|$)/.test(path) && !signal?.aborted;
+    const isIdempotentPut = method === 'PUT' && /^(\/sp\/[^/]+)?\/c\/[^/]+\/[^/]+$/.test(path);
+    const retryable = ((method === 'GET' && !/^(\/sp\/[^/]+)?\/events(\/|\?|$)/.test(path)) || isIdempotentPut) && !signal?.aborted;
     let r;
     for (let attempt = 0; ; attempt++) {
       try {
@@ -1478,23 +1512,44 @@ export class Orto {
     if (this._subs) return;
     this._subs = new Set();
     this._abort = new AbortController();
+    if (this.mode === 'freenet') return;
     (async () => {
+      let delay = 2000, lastSync = 0;
       for (let first = true; !this._closed; first = false) {
+        const openedAt = Date.now();
         try {
           const r = await this._fetch('GET', '/events', undefined, this._abort.signal);
-          if (!first) chunked([...this._subs], (s) => s.sync().catch(() => {}), 3).catch(() => {}); // missed events while offline
+          if (!first && Date.now() - lastSync >= 5000) {
+            lastSync = Date.now();
+            chunked([...this._subs], (s) => s.sync().catch(() => {}), 3).catch(() => {}); // missed events while offline
+          }
           const dec = new TextDecoder(); let buf = '';
           for await (const chunk of r.body) {
             buf += dec.decode(chunk, { stream: true });
             for (let i; (i = buf.indexOf('\n\n')) >= 0;) {
               const m = /^data: (.*)$/m.exec(buf.slice(0, i)); buf = buf.slice(i + 2);
-              if (m) { const e = JSON.parse(m[1]); for (const s of this._subs) if (s.coll === e.coll) s.handle(e); }
+              if (m) {
+                delay = 2000;
+                const e = JSON.parse(m[1]); for (const s of this._subs) if (s.coll === e.coll) s.handle(e);
+              }
             }
+            if (Date.now() - openedAt >= 10000) delay = 2000;
           }
+          if (Date.now() - openedAt >= 10000) delay = 2000;
         } catch (_) {}
-        if (!this._closed) await new Promise(r => setTimeout(r, 2000));
+        if (!this._closed) {
+          const wait = delay;
+          delay = Math.min(delay * 2, 30000);
+          await new Promise(r => setTimeout(r, wait));
+        }
       }
     })();
+  }
+
+  /** Re-sync every active subscription (e.g. after a bulk import, without waiting for SSE). */
+  async syncSubscriptions() {
+    if (!this._subs?.size) return;
+    await chunked([...this._subs], (s) => s.sync().catch(() => {}), 3);
   }
 
   /**
@@ -2574,30 +2629,45 @@ export class Orto {
   async importAll(data, { readFile, onProgress } = {}) {
     this._needKey();
     if (!['orto-export', 'zenos-export'].includes(data?.format)) throw new Error('Not an Orto export');
-    const done = { records: 0, posts: 0, files: 0 };
+    const done = { records: 0, posts: 0, files: 0, failed: [] };
+    const putAll = (items, write, countKey, coll) => chunked(items || [], async (item) => {
+      const { soul, updatedAt, ...rest } = item || {};
+      const id = soul || this._newSoul(coll === 'secrets' ? 'sc-' : coll.slice(0, 2) + '-');
+      try {
+        await write(id, rest);
+        done[countKey]++;
+      } catch (err) {
+        done.failed.push({ coll, soul: id, error: err?.message || String(err) });
+      }
+    }, 5);
     for (const coll of COLLECTIONS.filter(c => c !== 'files' && c !== 'shares')) {
-      await chunked(data.collections?.[coll] || [], async ({ soul, updatedAt, ...rest }) => { await this.put(coll, soul, rest); done.records++; });
+      await putAll(data.collections?.[coll], (soul, rest) => this.put(coll, soul, rest), 'records', coll);
     }
     if (!this._space) {
-      await chunked(data.posts || [], async ({ soul, updatedAt, ...rest }) => { await this._json('PUT', `/c/posts/${encodeURIComponent(soul)}`, rest); done.posts++; });
+      await putAll(data.posts, (soul, rest) => this._json('PUT', `/c/posts/${encodeURIComponent(soul)}`, rest), 'posts', 'posts');
     }
     const sig = (f) => `${f.name}|${f.size}|${f.addedAt}`; // new ids are assigned on upload, so match files by content metadata
     const have = new Set((await this.listFiles()).map(sig));
     const fileList = (data.collections?.files || []).filter(f => f.id && !have.has(sig(f)));
     let fileDone = 0;
     for (const f of fileList) {
-      let bytes = null;
-      if (data.files?.[f.id]) bytes = fromB64(data.files[f.id]);
-      else if (readFile && data.filePaths?.[f.id]) {
-        const raw = await readFile(data.filePaths[f.id]);
-        if (raw) bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+      try {
+        let bytes = null;
+        if (data.files?.[f.id]) bytes = fromB64(data.files[f.id]);
+        else if (readFile && data.filePaths?.[f.id]) {
+          const raw = await readFile(data.filePaths[f.id]);
+          if (raw) bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+        }
+        if (!bytes) continue;
+        const opts = { encrypt: f.encrypted !== false, type: f.type, thumb: f.thumb, addedAt: f.addedAt, folder: f.folder, album: f.album, playlist: f.playlist };
+        if (f.chunked) await this.uploadFileChunked(bytes, f.name, opts);
+        else await this.uploadFile(bytes, f.name, opts);
+        done.files++;
+      } catch (err) {
+        done.failed.push({ coll: 'files', soul: f.id, name: f.name, error: err?.message || String(err) });
+      } finally {
+        onProgress?.({ done: ++fileDone, total: fileList.length, name: f.name });
       }
-      if (!bytes) continue;
-      const opts = { encrypt: f.encrypted !== false, type: f.type, thumb: f.thumb, addedAt: f.addedAt, folder: f.folder, album: f.album, playlist: f.playlist };
-      if (f.chunked) await this.uploadFileChunked(bytes, f.name, opts);
-      else await this.uploadFile(bytes, f.name, opts);
-      done.files++;
-      onProgress?.({ done: ++fileDone, total: fileList.length, name: f.name });
     }
     const groups = (data.collections?.files || []).find((r) => r.soul === '_groups'); // empty folders and albums
     if (groups) {

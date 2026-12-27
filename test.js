@@ -344,6 +344,7 @@ console.log('12b. ZIP export / import');
 
   const zSrc = await client('zip-src', 'pw-z');
   await zSrc.writeVaultNote({ title: 'Zip note', body: 'hello zip' });
+  await zSrc.writeSecret({ name: 'Zip Secret', kind: 'password', username: 'u', secret: 'pw-secret', tags: ['ops'] });
   await zSrc.uploadFile(new TextEncoder().encode('report v1'), 'report.txt', { folder: 'Work/2026' });
   await zSrc.uploadFile(new TextEncoder().encode('report v2'), 'report.txt', { folder: 'Work/2026' });
   const zRes = await zSrc.exportZip();
@@ -353,6 +354,8 @@ console.log('12b. ZIP export / import');
   assert(zEntries.has('orto-backup.json'));
   const zManifest = JSON.parse(new TextDecoder().decode(zEntries.get('orto-backup.json')));
   assert.equal(zManifest.format, 'orto-export');
+  assert.equal(zManifest.collections.secrets.length, 1);
+  assert.equal(zManifest.collections.secrets[0].name, 'Zip Secret');
   const zPaths = Object.values(zManifest.filePaths);
   assert.equal(zPaths.length, 2);
   assert(zPaths.every(p => p.startsWith('files/Work/2026/report')));
@@ -361,13 +364,42 @@ console.log('12b. ZIP export / import');
   const zDst = await client('zip-dst', 'pw-z2');
   const imp = await zDst.importZip(zRes.blob);
   assert(imp.records >= 1 && imp.files === 2);
+  assert.equal(imp.failed.length, 0);
   assert((await zDst._readAll('vault')).some(n => n.title === 'Zip note'));
+  assert((await zDst.readSecrets()).some(s => s.name === 'Zip Secret' && s.secret === 'pw-secret'));
   const dstFiles = await zDst.listFiles();
   assert.equal(dstFiles.length, 2);
   const contents = (await Promise.all(dstFiles.map(async f => new TextDecoder().decode(await zDst.downloadFile(f.id))))).sort();
   assert.deepEqual(contents, ['report v1', 'report v2']);
   assert.equal((await zDst.importZip(zRes.blob)).files, 0, 'ZIP files not duplicated on re-import');
   await assert.rejects(zDst.importZip(buildZip([{ name: 'other.txt', data: 'x' }])), /Not an Orto backup ZIP/);
+
+  const zBytes = new Uint8Array(await zRes.blob.arrayBuffer());
+  const parsedFromZip = await parseSecretsFile(zBytes);
+  assert.equal(parsedFromZip.length, 1);
+  assert.equal(parsedFromZip[0].name, 'Zip Secret');
+  assert.equal(parsedFromZip[0].secret, 'pw-secret');
+  const parsedFromJson = await parseSecretsFile(zEntries.get('orto-backup.json'));
+  assert.deepEqual(parsedFromJson, parsedFromZip);
+  const zSecOnly = await client('zip-seconly', 'pw-z3');
+  assert.deepEqual(await zSecOnly.importSecretsFile(zBytes), { imported: 1, skipped: 0, failed: 0 });
+  assert.deepEqual(await zSecOnly.importSecretsFile(zEntries.get('orto-backup.json')), { imported: 0, skipped: 1, failed: 0 });
+  assert((await zSecOnly.readSecrets()).some(s => s.name === 'Zip Secret' && s.secret === 'pw-secret'));
+
+  const zPartial = await client('zip-partial', 'pw-z4');
+  const partialRes = await zPartial.importAll({
+    format: 'orto-export',
+    version: 1,
+    collections: {
+      vault: [{ soul: 'bad/soul', title: 'Invalid' }],
+      secrets: [{ soul: 'sc-keep1', name: 'Kept Secret', kind: 'password', username: 'u', secret: 'still-here', tags: [] }],
+    },
+    posts: [],
+    files: {},
+  });
+  assert.equal(partialRes.failed.length, 1);
+  assert.equal(partialRes.failed[0].coll, 'vault');
+  assert((await zPartial.readSecrets()).some(s => s.name === 'Kept Secret' && s.secret === 'still-here'));
 }
 
 console.log('13. Change password');
@@ -1317,9 +1349,35 @@ console.log('HTTP/2 & reverse-proxy response hygiene');
   const evRes = await fetch(url + '/api/events', { headers: { Authorization: 'Bearer ' + hu.token }, signal: ac.signal });
   assert.equal(evRes.status, 200);
   assert.equal(evRes.headers.get('x-accel-buffering'), 'no');
+  assert.equal(evRes.headers.get('cache-control'), 'no-cache, no-transform');
   assert.equal(evRes.headers.get('content-type'), 'text/event-stream');
   ac.abort();
   await evRes.body?.cancel().catch(() => {});
+
+  const sdkRes = await fetch(url + '/orto.js');
+  assert.equal(sdkRes.status, 200);
+  assert.equal(sdkRes.headers.get('cache-control'), 'no-cache');
+  assert.match(sdkRes.headers.get('content-length') || '', /^\d+$/);
+  const etag = sdkRes.headers.get('etag');
+  assert(etag, 'static asset includes ETag');
+  await sdkRes.text();
+  const sdk304 = await fetch(url + '/orto.js', { headers: { 'If-None-Match': etag } });
+  assert.equal(sdk304.status, 304);
+
+  fs.mkdirSync(path.join(dir, 'vendor'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'vendor', 'fonts.css'), 'body{}');
+  const vRes = await fetch(url + '/vendor/fonts.css');
+  assert.equal(vRes.status, 200);
+  assert.equal(vRes.headers.get('cache-control'), 'public, max-age=86400');
+  assert.equal(await vRes.text(), 'body{}');
+
+  const seenSecrets = [];
+  const stopSec = hu.onSecret((s) => seenSecrets.push(s.name));
+  await hu.writeSecret({ name: 'Synced Secret', kind: 'password', username: 'u', secret: 'val' });
+  seenSecrets.length = 0;
+  await hu.syncSubscriptions();
+  assert(seenSecrets.includes('Synced Secret'), 'syncSubscriptions refreshes onSecret');
+  stopSec();
 }
 
 // A syntax error in the page's inline script blanks the whole web app.
