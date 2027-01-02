@@ -1722,6 +1722,99 @@
       padding-top: 14px;
     }
 
+    /* PIN Lock Screen */
+    #pin-lock-screen {
+      z-index: 10050;
+    }
+    .pin-account-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin: 2px auto 0;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--input-bg);
+      border: 1px solid var(--border-color);
+      font-size: 12px;
+      font-family: var(--font-mono);
+      color: var(--text-secondary);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .pin-dots {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 10px;
+      min-height: 28px;
+      margin: 4px 0 2px;
+    }
+    .pin-dot {
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      border: 2px solid var(--border-color);
+      background: transparent;
+      transition: transform 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
+    }
+    .pin-dot.filled {
+      background: var(--bear-red);
+      border-color: var(--bear-red);
+      transform: scale(1.1);
+    }
+    .pin-dots.pin-shake {
+      animation: pinShake 0.36s cubic-bezier(.36,.07,.19,.97) both;
+    }
+    @keyframes pinShake {
+      10%, 90% { transform: translateX(-2px); }
+      20%, 80% { transform: translateX(4px); }
+      30%, 50%, 70% { transform: translateX(-6px); }
+      40%, 60% { transform: translateX(6px); }
+    }
+    .pin-keypad {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      max-width: 268px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .pin-key {
+      height: 52px;
+      border-radius: 12px;
+      border: 1px solid var(--border-color);
+      background: var(--input-bg);
+      color: var(--text-primary);
+      font-family: var(--font-heading);
+      font-size: 20px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+      transition: background-color 0.12s ease, transform 0.08s ease, border-color 0.12s ease;
+    }
+    .pin-key:hover:not(:disabled) {
+      background: var(--bg-hover);
+      border-color: var(--bear-red);
+    }
+    .pin-key:active:not(:disabled) {
+      transform: scale(0.95);
+    }
+    .pin-key:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .pin-key-fn {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+
     /* Toast Notification */
     .toast {
       position: fixed;
@@ -4583,6 +4676,42 @@
     </div>
   </div>
 
+  <!-- PIN Lock Screen Overlay -->
+  <div id="pin-lock-screen" class="login-screen-wrapper hidden" role="dialog" aria-modal="true" aria-labelledby="pin-lock-title">
+    <div class="login-card">
+      <div class="login-bear-logo">
+        <img src="icon-192.png" alt="Orto" width="88" height="88">
+      </div>
+      <div class="login-title-group">
+        <h1 id="pin-lock-title">Orto Locked</h1>
+        <p id="pin-lock-subtitle">Enter your PIN to unlock.</p>
+        <div id="pin-account-pill" class="pin-account-pill hidden"></div>
+      </div>
+      <div class="pin-dots" id="pin-dots" aria-live="polite" aria-label="PIN digits entered"></div>
+      <div id="pin-error" class="auth-error hidden" role="alert"></div>
+      <div class="pin-keypad" id="pin-keypad">
+        <button type="button" class="pin-key" data-digit="1">1</button>
+        <button type="button" class="pin-key" data-digit="2">2</button>
+        <button type="button" class="pin-key" data-digit="3">3</button>
+        <button type="button" class="pin-key" data-digit="4">4</button>
+        <button type="button" class="pin-key" data-digit="5">5</button>
+        <button type="button" class="pin-key" data-digit="6">6</button>
+        <button type="button" class="pin-key" data-digit="7">7</button>
+        <button type="button" class="pin-key" data-digit="8">8</button>
+        <button type="button" class="pin-key" data-digit="9">9</button>
+        <button type="button" class="pin-key pin-key-fn" id="pin-clear-btn">Clear</button>
+        <button type="button" class="pin-key" data-digit="0">0</button>
+        <button type="button" class="pin-key pin-key-fn" id="pin-back-btn" aria-label="Backspace"><i class="ti ti-backspace"></i></button>
+      </div>
+      <button type="button" id="pin-unlock-btn" class="login-btn" disabled>
+        <i class="ti ti-lock-open"></i> Unlock
+      </button>
+      <p class="login-footer-desc" style="border-top:none;padding-top:0;">
+        <a href="#" id="pin-signout-btn" style="color:var(--text-muted);text-decoration:none;">Sign out &amp; use password</a>
+      </p>
+    </div>
+  </div>
+
   <!-- Main 3-Column Bear Dashboard -->
   <div id="sync-loading" class="hidden"><i class="ti ti-loader animate-spin"></i><span>Syncing your nodes…</span></div>
   <div id="dashboard" class="dashboard-wrapper hidden">
@@ -4624,7 +4753,7 @@
         </button>
         <button type="button" class="ws-icon-btn" onclick="toggleTheme()" title="Switch Light/Dark Theme" aria-label="Switch Theme"><i class="ti ti-sun-moon"></i></button>
         <button type="button" class="ws-icon-btn" onclick="openSettings()" title="Settings" aria-label="Settings"><i class="ti ti-settings"></i></button>
-        <button type="button" class="ws-icon-btn" onclick="logout()" title="Lock Orto" aria-label="Lock Orto"><i class="ti ti-lock"></i></button>
+        <button type="button" class="ws-icon-btn" onclick="lockOrto()" title="Lock Orto" aria-label="Lock Orto"><i class="ti ti-lock"></i></button>
       </div>
     </header>
 
@@ -4640,7 +4769,7 @@
       <div class="sidebar-header">
         <!-- macOS window dots -->
         <div class="mac-window-controls">
-          <span class="mac-dot mac-dot-close" onclick="logout()" title="Lock Orto"></span>
+          <span class="mac-dot mac-dot-close" onclick="lockOrto()" title="Lock Orto"></span>
           <span class="mac-dot mac-dot-minimize" onclick="toggleSidebar()" title="Hide Sidebar"></span>
           <span class="mac-dot mac-dot-zoom" onclick="createNewNote()" title="New Note"></span>
         </div>
@@ -4802,7 +4931,7 @@
             <i class="ti ti-settings"></i>
             <span>Settings</span>
           </button>
-          <button class="sidebar-btn" onclick="logout()" aria-label="Lock Orto" title="Lock Orto">
+          <button class="sidebar-btn" onclick="lockOrto()" aria-label="Lock Orto" title="Lock Orto">
             <i class="ti ti-lock"></i>
             <span>Lock</span>
           </button>
@@ -4831,7 +4960,7 @@
           </button>
           <button type="button" class="ws-icon-btn" onclick="toggleTheme()" title="Switch Light/Dark Theme" aria-label="Switch Theme"><i class="ti ti-sun-moon"></i></button>
           <button type="button" class="ws-icon-btn" onclick="openSettings()" title="Settings" aria-label="Settings"><i class="ti ti-settings"></i></button>
-          <button type="button" class="ws-icon-btn" onclick="logout()" title="Lock Orto" aria-label="Lock Orto"><i class="ti ti-lock"></i></button>
+          <button type="button" class="ws-icon-btn" onclick="lockOrto()" title="Lock Orto" aria-label="Lock Orto"><i class="ti ti-lock"></i></button>
         </div>
       </header>
 
@@ -5423,7 +5552,7 @@
     async function syncHashState(immediate = false) {
       if (_hashSyncTimer) clearTimeout(_hashSyncTimer);
       const doSync = async () => {
-        const sk = safeStore.getItem('orto_freenet_secret');
+        const sk = safeStore.getItem('orto_freenet_secret') || (typeof _activeFreenetSecret === 'string' ? _activeFreenetSecret : '');
         if (!sk) return;
         const curHash = location.hash || '';
         if (/^#(?:join|fblog|fshare)=/.test(curHash)) return;
@@ -6901,8 +7030,11 @@
     }
 
     function initDashboard() {
+      isPinLocked = false;
+      document.getElementById('pin-lock-screen')?.classList.add('hidden');
       document.getElementById('login-screen').classList.add('hidden');
       document.getElementById('dashboard').classList.remove('hidden');
+      if (typeof resetPinInactivityTimer === 'function') resetPinInactivityTimer();
 
       const ping = document.getElementById('status-ping');
       if (ping) {
@@ -7127,7 +7259,8 @@
 
     // Page storage can be lost (new tab, cleared data, sandboxed frame), so the node's identity delegate also keeps the
     // Orto key and the Viso sign-in. Optional: without a delegate everything falls back to page storage as before.
-    const NODE_SECRET = 'orto-secret', NODE_VISO = 'orto-viso-session', NODE_VISO_EPRIV = 'orto-viso-epriv', NODE_VISO_NONCE = 'orto-viso-nonce'; // the delegate only accepts letters, digits, ':' and '-'
+    const NODE_SECRET = 'orto-secret', NODE_PIN = 'orto-pin-cfg', NODE_VISO = 'orto-viso-session', NODE_VISO_EPRIV = 'orto-viso-epriv', NODE_VISO_NONCE = 'orto-viso-nonce'; // the delegate only accepts letters, digits, ':' and '-'
+    let _activeFreenetSecret = null;
     const nodeKeep = (k, v) => (window.FreenetDelegate ? window.FreenetDelegate.nodePut(k, v) : Promise.resolve(false));
     const nodeRead = (k, ms = 8500) => (window.FreenetDelegate ? Promise.race([window.FreenetDelegate.nodeGet(k), new Promise((r) => setTimeout(() => r(null), ms))]) : Promise.resolve(null));
     const nodeKeepSoon = (k, v, ms = 8500) => Promise.race([nodeKeep(k, v), new Promise((r) => setTimeout(() => r(false), ms))]);
@@ -7135,7 +7268,21 @@
     // Put back into page storage what the node kept. `haveKey` = a key already arrived another way (URL hash), which wins.
     async function restoreFromNode(haveKey) {
       if (!window.FreenetDelegate) return;
-      if (!haveKey && !safeStore.getItem('orto_freenet_secret')) {
+      if (!haveKey && !safeStore.getItem('orto_pin:freenet:active')) {
+        const p = await nodeRead(NODE_PIN);
+        if (p) {
+          try {
+            const parsed = JSON.parse(p);
+            if (parsed?.account && parsed?.cfg) {
+              safeStore.setItem('orto_pin:freenet:' + parsed.account, JSON.stringify(parsed.cfg));
+              safeStore.setItem('orto_pin:freenet:active', parsed.account);
+              if (parsed.pub) safeStore.setItem('orto_freenet_pub', parsed.pub);
+              if (parsed.persona) safeStore.setItem('orto_freenet_persona', parsed.persona);
+            }
+          } catch (_) {}
+        }
+      }
+      if (!haveKey && !safeStore.getItem('orto_freenet_secret') && !safeStore.getItem('orto_pin:freenet:active')) {
         const sk = await nodeRead(NODE_SECRET);
         if (sk && /^[0-9a-fA-F]{64}$/.test(sk)) safeStore.setItem('orto_freenet_secret', sk);
       }
@@ -7153,11 +7300,19 @@
       } catch (_) { return null; }
     }
 
-    async function loginWithFreenetKey(secretHex, delegation = null) {
+    async function loginWithFreenetKey(secretHex, delegation = null, { skipPinPersist = false } = {}) {
       try {
         const kp = await ed25519KeyPair(secretHex);
         delegation ||= savedDelegation(kp.pubHex);
-        safeStore.setItem('orto_freenet_secret', kp.secretHex);
+        _activeFreenetSecret = kp.secretHex;
+        const hasPin = skipPinPersist || !!safeStore.getItem('orto_pin:freenet:' + kp.pubHex);
+        if (hasPin) {
+          safeStore.removeItem('orto_freenet_secret');
+          void nodeKeep(NODE_SECRET, '');
+        } else {
+          safeStore.setItem('orto_freenet_secret', kp.secretHex);
+          void nodeKeep(NODE_SECRET, kp.secretHex);
+        }
         safeStore.setItem('orto_freenet_pub', kp.pubHex);
         if (delegation) {
           safeStore.setItem('orto_viso_session', JSON.stringify(delegation));
@@ -7167,7 +7322,6 @@
           safeStore.setItem('orto_freenet_persona', kp.persona);
         }
         safeStore.removeItem('orto_locked');
-        void nodeKeep(NODE_SECRET, kp.secretHex);
         // a stale node copy is harmless (savedDelegation checks it names the key in use) and only 'remove identity' clears it
         if (delegation) void nodeKeep(NODE_VISO, JSON.stringify(delegation));
 
@@ -7316,6 +7470,9 @@
       fnForgetBtn.onclick = (e) => {
         e.preventDefault();
         if (!confirm('Remove this identity from this device? Make sure you have backed it up!')) return;
+        const pub = safeStore.getItem('orto_freenet_pub');
+        if (pub) safeStore.removeItem('orto_pin:freenet:' + pub);
+        safeStore.removeItem('orto_pin:freenet:active');
         safeStore.removeItem('orto_freenet_secret');
         safeStore.removeItem('orto_freenet_pub');
         safeStore.removeItem('orto_freenet_persona');
@@ -7324,6 +7481,7 @@
         safeStore.removeItem('orto_viso_epriv');
         safeStore.removeItem('orto_viso_pending_nonce');
         void nodeKeep(NODE_SECRET, '');
+        void nodeKeep(NODE_PIN, '');
         void nodeKeep(NODE_VISO, '');
         void nodeKeep(NODE_VISO_EPRIV, '');
         void nodeKeep(NODE_VISO_NONCE, '');
@@ -9252,6 +9410,11 @@ print("Welcome to Orto!")
     function logout() {
       sessionEpoch++;
       stopMedia();
+      isPinLocked = false;
+      _activeFreenetSecret = null;
+      if (typeof _pinInactivityTimer !== 'undefined' && _pinInactivityTimer) { clearTimeout(_pinInactivityTimer); _pinInactivityTimer = null; }
+      if (typeof _pinCooldownTimer !== 'undefined' && _pinCooldownTimer) { clearInterval(_pinCooldownTimer); _pinCooldownTimer = null; }
+      document.getElementById('pin-lock-screen')?.classList.add('hidden');
       safeStore.setItem('orto_locked', '1');
       if (typeof window.cancelHashSync === 'function') window.cancelHashSync();
       try { if (hasServiceWorker()) navigator.serviceWorker.controller?.postMessage({ type: 'orto-media-clear' }); } catch (_) { }
@@ -9348,6 +9511,427 @@ print("Welcome to Orto!")
 
       showToast("Orto locked");
     }
+
+    // ── PIN Protection (Orto Web & Freenet) ──
+    const PIN_PBKDF2_ITERS = 200000;
+    const PIN_MAX_FAILS = 5;
+    const PIN_LOCK_DELAYS = [0, 0, 0, 30000, 120000];
+    let isPinLocked = false;
+    let _pinBuffer = '';
+    let _pinBusy = false;
+    let _pinInactivityTimer = null;
+    let _pinCooldownTimer = null;
+    let _pinLastActivity = Date.now();
+    let _pinTargetId = null;
+
+    const _b64uEnc = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const _b64uDec = (str) => Uint8Array.from(atob(str.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+
+    function pinStorageKey(id) {
+      return id ? `orto_pin:${id.mode}:${id.account}` : '';
+    }
+
+    function currentPinIdentity() {
+      if (isAuthenticated && pair) {
+        if (isFreenet) {
+          const pub = safeStore.getItem('orto_freenet_pub') || pair.pub;
+          return { mode: 'freenet', account: pub };
+        }
+        return { mode: 'web', account: pair.pub };
+      }
+      if (isFreenet) {
+        const active = safeStore.getItem('orto_pin:freenet:active');
+        if (active) return { mode: 'freenet', account: active };
+      }
+      return null;
+    }
+
+    function getPinCfg(id = currentPinIdentity()) {
+      if (!id) return null;
+      try {
+        const raw = safeStore.getItem(pinStorageKey(id));
+        if (!raw) return null;
+        const cfg = JSON.parse(raw);
+        return (cfg && cfg.v === 1 && cfg.salt && cfg.iv && cfg.ct) ? cfg : null;
+      } catch (_) { return null; }
+    }
+
+    function savePinCfg(id, cfg) {
+      if (!id) return;
+      safeStore.setItem(pinStorageKey(id), JSON.stringify(cfg));
+      if (id.mode === 'freenet') {
+        safeStore.setItem('orto_pin:freenet:active', id.account);
+        void nodeKeep(NODE_PIN, JSON.stringify({
+          account: id.account,
+          pub: safeStore.getItem('orto_freenet_pub') || id.account,
+          persona: safeStore.getItem('orto_freenet_persona') || '',
+          cfg
+        }));
+      }
+    }
+
+    function removePinCfg(id = currentPinIdentity()) {
+      if (!id) return;
+      safeStore.removeItem(pinStorageKey(id));
+      if (id.mode === 'freenet') {
+        safeStore.removeItem('orto_pin:freenet:active');
+        void nodeKeep(NODE_PIN, '');
+      }
+    }
+
+    async function pinDeriveKey(pin, saltBytes) {
+      const mat = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveKey']);
+      return crypto.subtle.deriveKey(
+        { name: 'PBKDF2', salt: saltBytes, iterations: PIN_PBKDF2_ITERS, hash: 'SHA-256' },
+        mat,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt']
+      );
+    }
+
+    async function pinEncryptPayload(pin, payload) {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const key = await pinDeriveKey(pin, salt);
+      const pt = new TextEncoder().encode(JSON.stringify(payload));
+      const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, pt));
+      return { salt: _b64uEnc(salt), iv: _b64uEnc(iv), ct: _b64uEnc(ct) };
+    }
+
+    async function pinDecryptPayload(pin, cfg) {
+      const key = await pinDeriveKey(pin, _b64uDec(cfg.salt));
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: _b64uDec(cfg.iv) }, key, _b64uDec(cfg.ct));
+      const obj = JSON.parse(new TextDecoder().decode(pt));
+      if (!obj || obj.check !== 'orto-pin-v1') throw new Error('Invalid PIN payload');
+      return obj;
+    }
+
+    async function enablePin(pin, timeoutSec = 300) {
+      if (!/^\d{4,8}$/.test(pin)) throw new Error('PIN must be 4 to 8 digits.');
+      const id = currentPinIdentity();
+      if (!id) throw new Error('Not signed in.');
+      const payload = { check: 'orto-pin-v1' };
+      if (id.mode === 'freenet') {
+        const sk = _activeFreenetSecret || safeStore.getItem('orto_freenet_secret');
+        if (!sk || !/^[0-9a-fA-F]{64}$/.test(sk)) throw new Error('Missing Freenet secret key.');
+        _activeFreenetSecret = sk;
+        payload.sk = sk;
+      }
+      const enc = await pinEncryptPayload(pin, payload);
+      const cfg = {
+        v: 1,
+        mode: id.mode,
+        account: id.account,
+        ...enc,
+        timeoutSec: Math.max(0, Number(timeoutSec) || 0),
+        fails: 0,
+        lockUntil: 0
+      };
+      savePinCfg(id, cfg);
+      if (id.mode === 'freenet') {
+        safeStore.removeItem('orto_freenet_secret');
+        void nodeKeep(NODE_SECRET, '');
+      }
+      resetPinInactivityTimer();
+      return cfg;
+    }
+
+    async function verifyPinAndConsume(pin, id = _pinTargetId || currentPinIdentity()) {
+      const cfg = getPinCfg(id);
+      if (!cfg) throw new Error('No PIN configured.');
+      if (cfg.lockUntil && Date.now() < cfg.lockUntil) {
+        const err = new Error('Too many failed attempts.');
+        err.lockUntil = cfg.lockUntil;
+        throw err;
+      }
+      try {
+        const payload = await pinDecryptPayload(pin, cfg);
+        cfg.fails = 0;
+        cfg.lockUntil = 0;
+        savePinCfg(id, cfg);
+        return payload;
+      } catch (_) {
+        cfg.fails = (cfg.fails || 0) + 1;
+        if (cfg.fails >= PIN_MAX_FAILS) {
+          removePinCfg(id);
+          if (id.mode === 'freenet') {
+            safeStore.removeItem('orto_freenet_secret');
+            safeStore.removeItem('orto_freenet_pub');
+            safeStore.removeItem('orto_freenet_persona');
+            safeStore.removeItem('orto_viso_session');
+            void nodeKeep(NODE_SECRET, '');
+            void nodeKeep(NODE_VISO, '');
+          }
+          const err = new Error('Too many failed PIN attempts. Signed out for security.');
+          err.wiped = true;
+          throw err;
+        }
+        const delay = PIN_LOCK_DELAYS[cfg.fails] || 0;
+        cfg.lockUntil = delay > 0 ? (Date.now() + delay) : 0;
+        savePinCfg(id, cfg);
+        const err = new Error(`Incorrect PIN (${PIN_MAX_FAILS - cfg.fails} attempts left).`);
+        err.remaining = PIN_MAX_FAILS - cfg.fails;
+        err.lockUntil = cfg.lockUntil;
+        throw err;
+      }
+    }
+
+    async function disablePinWithCurrent(currentPin) {
+      const id = currentPinIdentity();
+      if (!id) throw new Error('Not signed in.');
+      const payload = await verifyPinAndConsume(currentPin, id);
+      removePinCfg(id);
+      if (id.mode === 'freenet') {
+        const sk = payload.sk || _activeFreenetSecret;
+        if (sk && /^[0-9a-fA-F]{64}$/.test(sk)) {
+          safeStore.setItem('orto_freenet_secret', sk);
+          void nodeKeep(NODE_SECRET, sk);
+        }
+      }
+      resetPinInactivityTimer();
+    }
+
+    function updatePinDots() {
+      const dotsEl = document.getElementById('pin-dots');
+      const unlockBtn = document.getElementById('pin-unlock-btn');
+      if (!dotsEl) return;
+      const cfg = getPinCfg(_pinTargetId);
+      const lockedOut = !!(cfg && cfg.lockUntil && Date.now() < cfg.lockUntil);
+      const count = Math.max(4, _pinBuffer.length);
+      dotsEl.innerHTML = Array.from({ length: count }, (_, i) => `<span class="pin-dot${i < _pinBuffer.length ? ' filled' : ''}"></span>`).join('');
+      if (unlockBtn) unlockBtn.disabled = _pinBusy || lockedOut || _pinBuffer.length < 4;
+      document.querySelectorAll('#pin-keypad .pin-key').forEach((b) => { b.disabled = _pinBusy || lockedOut; });
+    }
+
+    function setPinError(msg, shake = false) {
+      const el = document.getElementById('pin-error');
+      if (el) {
+        el.textContent = msg || '';
+        el.classList.toggle('hidden', !msg);
+      }
+      if (shake) {
+        const dots = document.getElementById('pin-dots');
+        if (dots) {
+          dots.classList.remove('pin-shake');
+          void dots.offsetWidth;
+          dots.classList.add('pin-shake');
+        }
+      }
+    }
+
+    function startPinCooldownTick() {
+      if (_pinCooldownTimer) { clearInterval(_pinCooldownTimer); _pinCooldownTimer = null; }
+      const tick = () => {
+        const cfg = getPinCfg(_pinTargetId);
+        if (!cfg || !cfg.lockUntil || Date.now() >= cfg.lockUntil) {
+          if (_pinCooldownTimer) { clearInterval(_pinCooldownTimer); _pinCooldownTimer = null; }
+          if (cfg && cfg.lockUntil) {
+            cfg.lockUntil = 0;
+            savePinCfg(_pinTargetId, cfg);
+            setPinError('');
+          }
+          updatePinDots();
+          return;
+        }
+        const sec = Math.ceil((cfg.lockUntil - Date.now()) / 1000);
+        setPinError(`Too many attempts. Try again in ${sec}s.`);
+        updatePinDots();
+      };
+      tick();
+      _pinCooldownTimer = setInterval(tick, 500);
+    }
+
+    function showPinLockScreen(id = currentPinIdentity()) {
+      if (!id || !getPinCfg(id)) return false;
+      _pinTargetId = id;
+      isPinLocked = true;
+      _pinBuffer = '';
+      _pinBusy = false;
+      if (_pinInactivityTimer) { clearTimeout(_pinInactivityTimer); _pinInactivityTimer = null; }
+      if (typeof flushPendingNoteOnExit === 'function') flushPendingNoteOnExit();
+      closePopovers();
+      closeMobileDrawer();
+      document.querySelectorAll('.cal-modal-bg, .public-blog-overlay').forEach((el) => el.remove());
+      document.getElementById('dashboard')?.classList.add('hidden');
+      document.getElementById('login-screen')?.classList.add('hidden');
+      document.getElementById('pin-lock-screen')?.classList.remove('hidden');
+
+      const pill = document.getElementById('pin-account-pill');
+      if (pill) {
+        const label = id.mode === 'freenet'
+          ? `Freenet · ${(safeStore.getItem('orto_freenet_persona') || id.account).slice(0, 12)}…`
+          : id.account;
+        pill.textContent = label;
+        pill.classList.remove('hidden');
+      }
+      const signoutBtn = document.getElementById('pin-signout-btn');
+      if (signoutBtn) {
+        signoutBtn.textContent = id.mode === 'freenet' ? 'Forget identity / switch key' : 'Sign out & use password';
+      }
+      setPinError('');
+      updatePinDots();
+      const cfg = getPinCfg(id);
+      if (cfg?.lockUntil && Date.now() < cfg.lockUntil) startPinCooldownTick();
+      return true;
+    }
+
+    function lockOrto() {
+      const id = currentPinIdentity();
+      if (isAuthenticated && id && getPinCfg(id)) {
+        showPinLockScreen(id);
+        showToast('Orto locked with PIN');
+      } else {
+        logout();
+      }
+    }
+    window.lockOrto = lockOrto;
+
+    async function submitPinUnlock() {
+      if (_pinBusy || _pinBuffer.length < 4) return;
+      const id = _pinTargetId || currentPinIdentity();
+      if (!id) return logout();
+      _pinBusy = true;
+      updatePinDots();
+      setPinError('');
+      const pin = _pinBuffer;
+      try {
+        const payload = await verifyPinAndConsume(pin, id);
+        _pinBuffer = '';
+        _pinBusy = false;
+        if (isAuthenticated && os && root) {
+          isPinLocked = false;
+          document.getElementById('pin-lock-screen')?.classList.add('hidden');
+          document.getElementById('dashboard')?.classList.remove('hidden');
+          resetPinInactivityTimer();
+        } else if (id.mode === 'freenet' && payload.sk) {
+          document.getElementById('pin-lock-screen')?.classList.add('hidden');
+          await loginWithFreenetKey(payload.sk, null, { skipPinPersist: true });
+        } else {
+          logout();
+        }
+      } catch (err) {
+        _pinBusy = false;
+        _pinBuffer = '';
+        if (err.wiped) {
+          logout();
+          alert(err.message);
+          return;
+        }
+        setPinError(err.message, true);
+        updatePinDots();
+        if (err.lockUntil && Date.now() < err.lockUntil) startPinCooldownTick();
+      }
+    }
+
+    function resetPinInactivityTimer() {
+      _pinLastActivity = Date.now();
+      if (_pinInactivityTimer) { clearTimeout(_pinInactivityTimer); _pinInactivityTimer = null; }
+      if (!isAuthenticated || isPinLocked) return;
+      const cfg = getPinCfg();
+      if (!cfg || !cfg.timeoutSec || cfg.timeoutSec <= 0) return;
+      _pinInactivityTimer = setTimeout(() => {
+        if (isAuthenticated && !isPinLocked && getPinCfg()) {
+          showPinLockScreen();
+          showToast('Auto-locked due to inactivity');
+        }
+      }, cfg.timeoutSec * 1000);
+    }
+
+    (function bindPinUi() {
+      const keypad = document.getElementById('pin-keypad');
+      if (keypad) {
+        keypad.addEventListener('click', (e) => {
+          const btn = e.target.closest('button');
+          if (!btn || btn.disabled) return;
+          const digit = btn.getAttribute('data-digit');
+          if (digit !== null) {
+            if (_pinBuffer.length < 8) {
+              _pinBuffer += digit;
+              setPinError('');
+              updatePinDots();
+            }
+          } else if (btn.id === 'pin-clear-btn') {
+            _pinBuffer = '';
+            setPinError('');
+            updatePinDots();
+          } else if (btn.id === 'pin-back-btn') {
+            _pinBuffer = _pinBuffer.slice(0, -1);
+            setPinError('');
+            updatePinDots();
+          }
+        });
+      }
+      document.getElementById('pin-unlock-btn')?.addEventListener('click', submitPinUnlock);
+      document.getElementById('pin-signout-btn')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        const id = _pinTargetId || currentPinIdentity();
+        if (id && id.mode === 'freenet') {
+          if (!confirm('Remove this identity and PIN from this device? Make sure you have backed up your secret key!')) return;
+          removePinCfg(id);
+          safeStore.removeItem('orto_freenet_secret');
+          safeStore.removeItem('orto_freenet_pub');
+          safeStore.removeItem('orto_freenet_persona');
+          safeStore.removeItem('orto_viso_session');
+          void nodeKeep(NODE_SECRET, '');
+          void nodeKeep(NODE_VISO, '');
+        }
+        logout();
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (!isPinLocked) return;
+        const screen = document.getElementById('pin-lock-screen');
+        if (!screen || screen.classList.contains('hidden')) return;
+        if (/^\d$/.test(e.key)) {
+          e.preventDefault();
+          if (!_pinBusy && _pinBuffer.length < 8) {
+            const cfg = getPinCfg(_pinTargetId);
+            if (!(cfg?.lockUntil && Date.now() < cfg.lockUntil)) {
+              _pinBuffer += e.key;
+              setPinError('');
+              updatePinDots();
+            }
+          }
+        } else if (e.key === 'Backspace') {
+          e.preventDefault();
+          if (!_pinBusy) {
+            _pinBuffer = _pinBuffer.slice(0, -1);
+            updatePinDots();
+          }
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          if (!_pinBusy) {
+            _pinBuffer = '';
+            updatePinDots();
+          }
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          submitPinUnlock();
+        }
+      });
+
+      let _lastPing = 0;
+      const onActivity = () => {
+        if (!isAuthenticated || isPinLocked) return;
+        const now = Date.now();
+        if (now - _lastPing < 5000) return;
+        _lastPing = now;
+        resetPinInactivityTimer();
+      };
+      for (const ev of ['pointerdown', 'keydown', 'touchstart', 'mousemove', 'scroll']) {
+        window.addEventListener(ev, onActivity, { passive: true });
+      }
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && isAuthenticated && !isPinLocked) {
+          const cfg = getPinCfg();
+          if (cfg && cfg.timeoutSec > 0 && (Date.now() - _pinLastActivity) >= cfg.timeoutSec * 1000) {
+            showPinLockScreen();
+            showToast('Auto-locked due to inactivity');
+          }
+        }
+      });
+    })();
 
     let _toastTimer = null;
     function showToast(message) {
@@ -11613,6 +12197,9 @@ print("Welcome to Orto!")
         </div>
         <p class="hint" style="font-size:11.5px;color:var(--text-muted);margin-top:4px;">
           <i class="ti ti-info-circle"></i> Once enabled, you will find <b>Suggest tags</b> and <b>Suggest emoji</b> in the note options menu (···).</p>
+        ${isDemo ? '' : `<h4>PIN Lock</h4>
+        <p class="hint">${isFreenet ? 'Encrypts your local Freenet key with a 4–8 digit PIN and locks Orto on inactivity, manual lock, or reload.' : 'Locks your active Orto session behind a 4–8 digit PIN on manual lock or inactivity.'}</p>
+        <div id="st-pin"><p class="hint">Loading…</p></div>`}
         ${isFreenet ? '' : '<h4>Shared links</h4><div id="st-shares"><p class="hint">Loading…</p></div>'}
         ${isFreenet || isDemo ? '' : '<h4>Two-factor sign-in</h4><div id="st-2fa"><p class="hint">Loading…</p></div>'}
         ${isFreenet || isDemo ? '' : `<h4>Recovery key</h4>
@@ -11631,6 +12218,128 @@ print("Welcome to Orto!")
         };
       }
       $('st-close').onclick = () => closeModal();
+
+      // ── PIN Lock UI in Settings ──
+      const pinBox = $('st-pin');
+      const drawPinSettings = () => {
+        if (!pinBox) return;
+        const id = currentPinIdentity();
+        const cfg = getPinCfg(id);
+        if (!cfg) {
+          pinBox.innerHTML = `<div class="cal-actions" style="justify-content:flex-start"><button class="cal-btn" id="st-pin-setup"><i class="ti ti-lock-plus"></i> Set up PIN</button></div>`;
+          pinBox.querySelector('#st-pin-setup').onclick = () => {
+            const m = openModal(`<b>Set up PIN Lock</b>
+              <p class="hint">Choose a 4–8 digit numeric PIN.</p>
+              <label>PIN (4–8 digits)<input type="password" id="pm-p1" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password" placeholder="••••"></label>
+              <label>Confirm PIN<input type="password" id="pm-p2" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password" placeholder="••••"></label>
+              <label>Auto-lock after inactivity
+                <select id="pm-to">
+                  <option value="0">Off (manual lock only)</option>
+                  <option value="60">1 minute</option>
+                  <option value="300" selected>5 minutes</option>
+                  <option value="900">15 minutes</option>
+                  <option value="1800">30 minutes</option>
+                </select>
+              </label>
+              <div id="pm-err" class="auth-error hidden"></div>
+              <div class="cal-actions"><button class="cal-btn" id="pm-cancel">Cancel</button><button class="cal-btn primary" id="pm-save">Save PIN</button></div>`);
+            m.querySelector('#pm-cancel').onclick = () => { m.remove(); };
+            m.querySelector('#pm-save').onclick = async () => {
+              const p1 = m.querySelector('#pm-p1').value.trim();
+              const p2 = m.querySelector('#pm-p2').value.trim();
+              const to = Number(m.querySelector('#pm-to').value);
+              const errEl = m.querySelector('#pm-err');
+              if (!/^\d{4,8}$/.test(p1)) { errEl.textContent = 'PIN must be 4 to 8 digits.'; errEl.classList.remove('hidden'); return; }
+              if (p1 !== p2) { errEl.textContent = 'PINs do not match.'; errEl.classList.remove('hidden'); return; }
+              try {
+                await enablePin(p1, to);
+                m.remove();
+                drawPinSettings();
+                showToast('PIN protection enabled');
+              } catch (e) {
+                errEl.textContent = e.message;
+                errEl.classList.remove('hidden');
+              }
+            };
+          };
+        } else {
+          pinBox.innerHTML = `
+            <label>Auto-lock after inactivity
+              <select id="st-pin-to">
+                <option value="0"${cfg.timeoutSec === 0 ? ' selected' : ''}>Off (manual lock only)</option>
+                <option value="60"${cfg.timeoutSec === 60 ? ' selected' : ''}>1 minute</option>
+                <option value="300"${cfg.timeoutSec === 300 ? ' selected' : ''}>5 minutes</option>
+                <option value="900"${cfg.timeoutSec === 900 ? ' selected' : ''}>15 minutes</option>
+                <option value="1800"${cfg.timeoutSec === 1800 ? ' selected' : ''}>30 minutes</option>
+              </select>
+            </label>
+            <div class="cal-actions" style="justify-content:flex-start;flex-wrap:wrap;margin-top:6px;">
+              <button class="cal-btn" id="st-pin-lock-now"><i class="ti ti-lock"></i> Lock now</button>
+              <button class="cal-btn" id="st-pin-change">Change PIN</button>
+              <button class="cal-btn" id="st-pin-disable" style="color:var(--bear-red)">Disable PIN</button>
+            </div>`;
+          pinBox.querySelector('#st-pin-to').onchange = (e) => {
+            const cur = getPinCfg(id);
+            if (!cur) return;
+            cur.timeoutSec = Number(e.target.value) || 0;
+            savePinCfg(id, cur);
+            resetPinInactivityTimer();
+            showToast('Auto-lock timer updated');
+          };
+          pinBox.querySelector('#st-pin-lock-now').onclick = () => { closeModal(); lockOrto(); };
+          pinBox.querySelector('#st-pin-change').onclick = () => {
+            const m = openModal(`<b>Change PIN</b>
+              <label>Current PIN<input type="password" id="pm-cur" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password" placeholder="••••"></label>
+              <label>New PIN (4–8 digits)<input type="password" id="pm-p1" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password" placeholder="••••"></label>
+              <label>Confirm new PIN<input type="password" id="pm-p2" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password" placeholder="••••"></label>
+              <div id="pm-err" class="auth-error hidden"></div>
+              <div class="cal-actions"><button class="cal-btn" id="pm-cancel">Cancel</button><button class="cal-btn primary" id="pm-save">Update PIN</button></div>`);
+            m.querySelector('#pm-cancel').onclick = () => m.remove();
+            m.querySelector('#pm-save').onclick = async () => {
+              const cur = m.querySelector('#pm-cur').value.trim();
+              const p1 = m.querySelector('#pm-p1').value.trim();
+              const p2 = m.querySelector('#pm-p2').value.trim();
+              const errEl = m.querySelector('#pm-err');
+              if (!/^\d{4,8}$/.test(p1)) { errEl.textContent = 'New PIN must be 4 to 8 digits.'; errEl.classList.remove('hidden'); return; }
+              if (p1 !== p2) { errEl.textContent = 'New PINs do not match.'; errEl.classList.remove('hidden'); return; }
+              try {
+                await verifyPinAndConsume(cur, id);
+                await enablePin(p1, getPinCfg(id)?.timeoutSec ?? 300);
+                m.remove();
+                drawPinSettings();
+                showToast('PIN updated');
+              } catch (e) {
+                if (e.wiped) { m.remove(); closeModal(); logout(); alert(e.message); return; }
+                errEl.textContent = e.message;
+                errEl.classList.remove('hidden');
+              }
+            };
+          };
+          pinBox.querySelector('#st-pin-disable').onclick = () => {
+            const m = openModal(`<b>Disable PIN Lock</b>
+              <p class="hint">Enter your current PIN to disable PIN protection.</p>
+              <label>Current PIN<input type="password" id="pm-cur" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password" placeholder="••••"></label>
+              <div id="pm-err" class="auth-error hidden"></div>
+              <div class="cal-actions"><button class="cal-btn" id="pm-cancel">Cancel</button><button class="cal-btn primary" id="pm-save">Disable</button></div>`);
+            m.querySelector('#pm-cancel').onclick = () => m.remove();
+            m.querySelector('#pm-save').onclick = async () => {
+              const cur = m.querySelector('#pm-cur').value.trim();
+              const errEl = m.querySelector('#pm-err');
+              try {
+                await disablePinWithCurrent(cur);
+                m.remove();
+                drawPinSettings();
+                showToast('PIN protection disabled');
+              } catch (e) {
+                if (e.wiped) { m.remove(); closeModal(); logout(); alert(e.message); return; }
+                errEl.textContent = e.message;
+                errEl.classList.remove('hidden');
+              }
+            };
+          };
+        }
+      };
+      drawPinSettings();
       $('st-export').onclick = async () => {
         showToast('Exporting…');
         try {
@@ -11680,7 +12389,7 @@ print("Welcome to Orto!")
       const fnBox = $('st-freenet');
       const drawFreenet = async () => {
         if (fnBox) {
-          const storedSecret = safeStore.getItem('orto_freenet_secret');
+          const storedSecret = safeStore.getItem('orto_freenet_secret') || _activeFreenetSecret;
           const storedPub = safeStore.getItem('orto_freenet_pub');
           const storedPersona = safeStore.getItem('orto_freenet_persona');
           const storedViso = safeStore.getItem('orto_viso_session');
@@ -13939,16 +14648,27 @@ ${codes}
         if (hashMatch) { try { history.replaceState(null, '', appUrl()); } catch (_) {} }
         await restoreFromNode(!!sk); // page storage may be empty: take the key and Viso sign-in the node kept
         if (!sk) {
-          sk = safeStore.getItem('orto_freenet_secret');
+          const pinId = currentPinIdentity();
+          if (pinId && getPinCfg(pinId)) {
+            showPinLockScreen(pinId);
+          } else {
+            sk = safeStore.getItem('orto_freenet_secret');
+          }
         }
         if (sk && /^[0-9a-fA-F]{64}$/.test(sk)) {
           await loginWithFreenetKey(sk);
         }
       }
     } else {
-      document.getElementById('dashboard')?.classList.add('hidden');
-      document.getElementById('login-screen')?.classList.remove('hidden');
-      renderLoginMode();
+      if (isFreenet) await restoreFromNode(false);
+      const pinId = isFreenet ? currentPinIdentity() : null;
+      if (pinId && getPinCfg(pinId)) {
+        showPinLockScreen(pinId);
+      } else {
+        document.getElementById('dashboard')?.classList.add('hidden');
+        document.getElementById('login-screen')?.classList.remove('hidden');
+        renderLoginMode();
+      }
     }
   </script>
 </body>
